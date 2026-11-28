@@ -14,8 +14,14 @@ import numpy as np
 
 # COCO 17 Keypoint Indices
 KP_NOSE = 0
+KP_L_EYE = 1
+KP_R_EYE = 2
+KP_L_EAR = 3
+KP_R_EAR = 4
 KP_L_SHOULDER = 5
 KP_R_SHOULDER = 6
+KP_L_ELBOW = 7
+KP_R_ELBOW = 8
 KP_L_WRIST = 9
 KP_R_WRIST = 10
 KP_L_HIP = 11
@@ -102,7 +108,13 @@ class PersonSkeleton:
 
     def is_valid(self, idx: int) -> bool:
         return float(self.raw[idx, 2]) >= self.min_conf
-
+    
+    def get_point(self, idx: int) -> Optional[Tuple[float, float]]:
+        if not self.is_valid(idx):
+            return None
+        row = self.raw[idx]
+        return (float(row[0]), float(row[1]))
+    
     @property
     def valid_keypoint_count(self) -> int:
         return int(np.sum(self.raw[:, 2] >= self.min_conf))

@@ -1,50 +1,22 @@
 """
-Stage-1 High-Recall "Inversion of Proof" Fall Detector & Zero-Leak Privacy Silhouette Renderer.
-- Always blacks out 100% of the padded (+8%) human DetectionBox (0% raw RGB leakage).
-- Uses CLAHE + 21x21 (sigma=7) Gaussian blur + 3x3 dilated Canny structural edges in Cyan
-  (body contour) and Light Gray (outer box periphery) so 14x14 ViT patches retain clear
-  furniture/floor contact lines.
-- Splits vocal-check timing between fast-path plunges (t=0.0s) and slow horizontal postures.
-- Guards Safe-Zone latches with yaw-panning compensation and an autonomous docking transit bypass.
+Stage-1 High-Recall "Inversion of Proof" Fall Detector (`OmniFallDetector`).
+- Evaluates geometric posture invariants (torso tilt, optical-axis foreshortening,
+  bounding-box aspect ratio, vertical drop velocity, and crumpled/occluded heaps)
+  with 0.40s temporal debouncing.
+- Splits vocal-check timing between fast-path plunges (t=0.0s immediate TTS) and
+  slow horizontal postures (defer to Stage-2 Modal `Qwen3.6-35B-A3B-FP8` arbitration).
+- Guards verified furniture Safe-Zone latches with yaw-panning odometry compensation
+  and an autonomous docking transit bypass.
+- Privacy redaction is owned exclusively by `vision.privacy_masker.SegmentationPrivacyMasker`
+  (`shading_full` + ROI-gated 4-orientation YuNet).
 """
 
 from dataclasses import dataclass
 from enum import Enum
 import math
 from typing import Optional, Tuple
-import cv2
-import numpy as np
 
-from vision.pose_tracker import (
-    PersonSkeleton,
-    KP_NOSE,
-    KP_L_SHOULDER,
-    KP_R_SHOULDER,
-    KP_L_WRIST,
-    KP_R_WRIST,
-    KP_L_HIP,
-    KP_R_HIP,
-    KP_L_KNEE,
-    KP_R_KNEE,
-    KP_L_ANKLE,
-    KP_R_ANKLE,
-)
-
-# COCO Limb Connections for Skeletal Bone & Contour Rendering
-SKELETON_LIMB_PAIRS = [
-    (KP_NOSE, KP_L_SHOULDER),
-    (KP_NOSE, KP_R_SHOULDER),
-    (KP_L_SHOULDER, KP_R_SHOULDER),
-    (KP_L_SHOULDER, KP_L_HIP),
-    (KP_R_SHOULDER, KP_R_HIP),
-    (KP_L_HIP, KP_R_HIP),
-    (KP_L_SHOULDER, KP_L_WRIST),
-    (KP_R_SHOULDER, KP_R_WRIST),
-    (KP_L_HIP, KP_L_KNEE),
-    (KP_R_HIP, KP_R_KNEE),
-    (KP_L_KNEE, KP_L_ANKLE),
-    (KP_R_KNEE, KP_R_ANKLE),
-]
+from vision.pose_tracker import PersonSkeleton
 
 
 class PostureState(Enum):
@@ -104,9 +76,14 @@ class OmniFallDetector:
         robot_odom: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> None:
         """
-        Latches verified resting coordinates (bed/sofa) junto with robot odometry,
-        and anchors _last_safe_y to the bed/sofa elevation so a subsequent roll-off
+        Latches verified elevated resting coordinates (bed/sofa) along with robot odometry,
+        and anchors `_last_safe_y` to the furniture elevation so a subsequent roll-off
         onto the floor triggers an immediate fast-drop emergency.
+
+        CALLER CONTRACT (5-class MECE): Invoke ONLY when Stage-2 confirms
+        `scene_class == "SUPPORTED_BY_FURNITURE"`. Never latch for
+        `STANDING_BENDING_OR_CROUCHING` (floor-level activity must not suppress a
+        subsequent collapse in the same image region).
         """
         self._safe_zone_center = (center_x, center_y)
         self._safe_zone_odom = robot_odom
@@ -178,7 +155,9 @@ class OmniFallDetector:
                 and skeleton.bbox.aspect_ratio < 0.75
             )
             if not is_tall_edge_exit and (skeleton.bbox.y1 >= 0.45 or skeleton.bbox.aspect_ratio >= 0.85):
-                if is_docking_transit and self._safe_zone_center is not None:
+                bbox_cx = 0.5 * (skeleton.bbox.x1 + skeleton.bbox.x2)
+                bbox_cy = 0.5 * (skeleton.bbox.y1 + skeleton.bbox.y2)
+                if self._is_inside_safe_zone(bbox_cx, bbox_cy, robot_odom, is_docking_transit):
                     return FallAssessment(
                         state=PostureState.UPRIGHT_OR_SEATED,
                         is_fall_suspected=False,
@@ -307,101 +286,3 @@ class OmniFallDetector:
             foreshortening_ratio=r_comp,
             vertical_drop_delta=drop_delta,
         )
-
-
-def render_privacy_silhouette_frame(
-    frame_bgr: np.ndarray,
-    skeleton: Optional[PersonSkeleton],
-    expand_margin: float = 0.08,
-) -> np.ndarray:
-    """
-    Zero-Leak Two-Tone Canny Privacy Renderer (ViT 14x14 Patch Optimized):
-    1. Pads human DetectionBox outward by +8% (`expand_margin=0.08`) to catch stray limbs.
-    2. Applies CLAHE local contrast normalization + heavy 21x21 (sigma=7.0) Gaussian blur
-       + 3x3 dilated Canny edge detection so low-contrast sofa/floor edges survive ViT patch pooling.
-    3. Blacks out 100% of the padded box to [0, 0, 0] (zero raw RGB pixels ever leave the Pi 5).
-    4. Renders Canny structural edges in Light Gray [150, 150, 150] in the outer periphery/corners
-       and Cyan [255, 255, 0] inside the body contour (Core Ellipse U Skeletal Capsule Hull).
-    5. Overlays skeletal bones and valid keypoints in Neon Green [0, 255, 0].
-    """
-    out = frame_bgr.copy()
-    if skeleton is None or skeleton.bbox.conf < 0.20:
-        return out
-
-    h, w = out.shape[:2]
-    x1 = max(0, int(round((skeleton.bbox.x1 - expand_margin) * w)))
-    y1 = max(0, int(round((skeleton.bbox.y1 - expand_margin) * h)))
-    x2 = min(w, int(round((skeleton.bbox.x2 + expand_margin) * w)))
-    y2 = min(h, int(round((skeleton.bbox.y2 + expand_margin) * h)))
-
-    if x2 <= x1 or y2 <= y1:
-        return out
-
-    # 1. Extract CLAHE-enhanced, heavily blurred (21x21, sigma=7) dilated structural edges
-    roi = out[y1:y2, x1:x2]
-    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
-    enhanced = clahe.apply(gray)
-    blurred = cv2.GaussianBlur(enhanced, (21, 21), 7.0)
-    raw_edges = cv2.Canny(blurred, threshold1=20, threshold2=60)
-    edges = cv2.dilate(raw_edges, np.ones((3, 3), dtype=np.uint8), iterations=1)
-
-    # 2. Construct internal body contour mask (Core Ellipse U Dilated Skeletal Capsule Hull)
-    body_mask = np.zeros((h, w), dtype=np.uint8)
-    orig_x1 = max(x1, int(round(skeleton.bbox.x1 * w)))
-    orig_y1 = max(y1, int(round(skeleton.bbox.y1 * h)))
-    orig_x2 = min(x2, int(round(skeleton.bbox.x2 * w)))
-    orig_y2 = min(y2, int(round(skeleton.bbox.y2 * h)))
-
-    cx, cy = (orig_x1 + orig_x2) // 2, (orig_y1 + orig_y2) // 2
-    axes = (max(1, int((orig_x2 - orig_x1) * 0.42)), max(1, int((orig_y2 - orig_y1) * 0.42)))
-    cv2.ellipse(body_mask, (cx, cy), axes, 0, 0, 360, 255, -1)
-
-    box_span_px = max(orig_x2 - orig_x1, orig_y2 - orig_y1)
-    capsule_thickness = max(14, int(box_span_px * 0.22))
-
-    valid_pts = []
-    for idx in range(17):
-        if skeleton.is_valid(idx):
-            kp = skeleton.kp(idx)
-            px, py = int(kp.x * w), int(kp.y * h)
-            valid_pts.append([px, py])
-            cv2.circle(body_mask, (px, py), capsule_thickness // 2, 255, -1)
-
-    for idx_a, idx_b in SKELETON_LIMB_PAIRS:
-        if skeleton.is_valid(idx_a) and skeleton.is_valid(idx_b):
-            ka, kb = skeleton.kp(idx_a), skeleton.kp(idx_b)
-            pa = (int(ka.x * w), int(ka.y * h))
-            pb = (int(kb.x * w), int(kb.y * h))
-            cv2.line(body_mask, pa, pb, 255, capsule_thickness)
-
-    if len(valid_pts) >= 3:
-        hull = cv2.convexHull(np.array(valid_pts, dtype=np.int32))
-        cv2.fillConvexPoly(body_mask, hull, 255)
-
-    roi_body_mask = body_mask[y1:y2, x1:x2]
-
-    # 3. Strictly zero out 100% of raw RGB pixels inside the padded human box
-    roi[:] = 0
-
-    # 4. Paint outer periphery structural edges Light Gray [150, 150, 150] (furniture/floor lines)
-    #    and inner body contour structural edges Cyan [255, 255, 0]
-    roi[(edges > 0) & (roi_body_mask == 0)] = (150, 150, 150)
-    roi[(edges > 0) & (roi_body_mask > 0)] = (255, 255, 0)
-
-    # 5. Overlay valid skeletal bones and keypoints in Neon Green [0, 255, 0] inside padded box
-    for idx_a, idx_b in SKELETON_LIMB_PAIRS:
-        if skeleton.is_valid(idx_a) and skeleton.is_valid(idx_b):
-            ka, kb = skeleton.kp(idx_a), skeleton.kp(idx_b)
-            pa = (int(np.clip(ka.x * w, x1, x2 - 1)), int(np.clip(ka.y * h, y1, y2 - 1)))
-            pb = (int(np.clip(kb.x * w, x1, x2 - 1)), int(np.clip(kb.y * h, y1, y2 - 1)))
-            cv2.line(out, pa, pb, (0, 255, 0), 2)
-
-    for idx in range(17):
-        if skeleton.is_valid(idx):
-            kp = skeleton.kp(idx)
-            px = int(np.clip(kp.x * w, x1, x2 - 1))
-            py = int(np.clip(kp.y * h, y1, y2 - 1))
-            cv2.circle(out, (px, py), 4, (0, 255, 0), -1)
-
-    return out
