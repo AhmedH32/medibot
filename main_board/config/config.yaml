@@ -10,13 +10,35 @@ profiles:
       timeout_s: 0.0
     vision:
       camera_id: 0
-      model_path: "data/yolov8n-pose.onnx"
+      model_path: "data/yolo26n-pose.onnx"
+      seg_model_path: "data/yolo26n-seg.pt"
+      yunet_model_path: "data/face_detection_yunet_2023mar.onnx"
+      normal_seg_conf: 0.25
+      p1_occlusion_seg_conf: 0.08
       imgsz: 320
       tracking_fps: 15
       dialogue_fps: 2
     audio:
       input_device: null
       output_device: null
+      sample_rate: 16000
+      post_tts_tail_s: 0.25
+    ai:
+      llama_server_url: "http://127.0.0.1:8080"
+      whisper_mode: "faster_whisper"  # "faster_whisper", "server", or "cli"
+      whisper_server_url: "http://127.0.0.1:8081/inference"
+      whisper_cli_binary: "whisper-cli"
+      whisper_model_path: "data/ggml-tiny.en-q5_1.bin"
+      piper_voice_model: "data/en_US-lessac-medium.onnx"
+      rag_corpus_dir: "data/rag_corpus"
+      chroma_clinical_dir: "data/chroma_clinical_db"
+      chroma_episodic_dir: "data/chroma_episodic_db"
+      triage_router_npz: "data/triage_router_model.npz"
+      triage_tau_gate: 0.12
+      profile_path: "data/core_profile.json"
+      med_schedule_path: "data/med_schedules.json"
+      idle_flush_threshold_s: 30.0
+      enable_llm_memory_summarization: false
     compute:
       enable_core_pinning: false
       llm_threads: 4
@@ -28,13 +50,35 @@ profiles:
       timeout_s: 0.0
     vision:
       camera_id: "/dev/video0"
-      model_path: "data/yolov8n-pose_ncnn_model"
+      model_path: "data/yolo26n-pose_ncnn_model"
+      seg_model_path: "data/yolo26n-seg_ncnn_model"
+      yunet_model_path: "data/face_detection_yunet_2023mar.onnx"
+      normal_seg_conf: 0.25
+      p1_occlusion_seg_conf: 0.08
       imgsz: 320
       tracking_fps: 12
       dialogue_fps: 2
     audio:
       input_device: "plughw:CARD=Webcam,DEV=0"
       output_device: "plughw:CARD=Device,DEV=0"
+      sample_rate: 16000
+      post_tts_tail_s: 0.25
+    ai:
+      llama_server_url: "http://127.0.0.1:8080"
+      whisper_mode: "server"          # Switch to "cli" if RAM telemetry demands ~150MB back
+      whisper_server_url: "http://127.0.0.1:8081/inference"
+      whisper_cli_binary: "whisper-cli"
+      whisper_model_path: "data/ggml-tiny.en-q5_1.bin"
+      piper_voice_model: "data/en_US-lessac-medium.onnx"
+      rag_corpus_dir: "data/rag_corpus"
+      chroma_clinical_dir: "data/chroma_clinical_db"
+      chroma_episodic_dir: "data/chroma_episodic_db"
+      triage_router_npz: "data/triage_router_model.npz"
+      triage_tau_gate: 0.12
+      profile_path: "data/core_profile.json"
+      med_schedule_path: "data/med_schedules.json"
+      idle_flush_threshold_s: 30.0
+      enable_llm_memory_summarization: false
     compute:
       enable_core_pinning: true
       core_map:
@@ -44,9 +88,17 @@ profiles:
       llm_threads: 3
 
 cloud_verifier:
-  modal_model: "QuantTrio/Qwen3-VL-30B-A3B-Instruct-AWQ"
-  connect_timeout_s: 1.2            # Fast-fail to local Gemma 4 E2B if Wi-Fi is down
-  read_timeout_s: 9.0               # Allows 4-6s Modal GPU snapshot cold-start + inference
+  modal_endpoint_url: "https://ahmed-h-moustafa2003--medibot-qwen36-verifier.us-east.modal.run/verify"
+  modal_model: "Qwen/Qwen3.6-35B-A3B-FP8"
+  gpu_tiers: ["L40S"]
+  dispatch_mode: "single_tier"
+  hedge_delay_s: 15.0
+  connect_timeout_s: 3.5            # Fast-fail to local Gemma 4 E2B if Wi-Fi is down
+  read_timeout_s: 90.0              # Covers ~44s GPU snapshot restore + ~6.5s VLM reasoning
+  local_failover_connect_s: 1.0
+  local_failover_read_s: 20.0       # Realistic Pi 5 CPU budget for 384x384 mmproj + JSON decode
+  min_resting_confidence: 0.85
+  max_upload_side_px: 512
   local_failover_model: "gemma-4-E2B-it-qat-Q4"
   local_failover_keyframes: 1       # Single 384x384 keyframe on offline failover
 

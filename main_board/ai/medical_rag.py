@@ -18,7 +18,7 @@ Architecture locked by 120-sentence sealed OOD bake-off (Raspberry Pi 5 target):
     - Enforces deterministic Severity Floor Lock in `resolve_llm_tag()`.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import glob
 import hashlib
 import logging
@@ -85,6 +85,35 @@ def get_shared_onnx_embedder() -> Any:
     return _SHARED_EMBEDDER
 
 
+_ANCHOR_CACHE_LOCK = threading.Lock()
+_ANCHOR_MATRIX_CACHE: Dict[str, np.ndarray] = {}
+
+
+def embed_normalized(texts: Sequence[str], embedder: Any = None) -> np.ndarray:
+    """Returns L2-normalized float32 embeddings `(N, 384)` using the shared ONNXMiniLM singleton."""
+    text_list = list(texts)
+    if not text_list:
+        return np.empty((0, 384), dtype=np.float32)
+    ef = embedder if embedder is not None else get_shared_onnx_embedder()
+    raw = np.asarray(ef(text_list), dtype=np.float32)
+    if raw.ndim == 1:
+        raw = raw[None, :]
+    norms = np.maximum(np.linalg.norm(raw, axis=1, keepdims=True), 1e-12)
+    return raw / norms
+
+
+def get_cached_anchor_matrix(cache_key: str, phrases: Sequence[str]) -> np.ndarray:
+    """Thread-safe cache of L2-normalized phrase banks (used by ClosedDoorAudioTriage)."""
+    with _ANCHOR_CACHE_LOCK:
+        cached = _ANCHOR_MATRIX_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    mat = embed_normalized(phrases)
+    with _ANCHOR_CACHE_LOCK:
+        _ANCHOR_MATRIX_CACHE[cache_key] = mat
+        return mat
+
+
 def normalize_utterance(text: str) -> str:
     """Whisper-parity normalization: strips expressive punctuation while keeping apostrophes."""
     cleaned = re.sub(r'[!"?,.;:()\[\]{}“”]+', " ", text or "")
@@ -135,6 +164,7 @@ class TriagePrepResult:
     stage1_trigger: str  # "empty", "fast_bypass", "clause_max", "vital_med_keyword"
     candidates: Tuple[RetrievedProtocol, ...]
     latency_ms: float
+    query_embedding: Optional[np.ndarray] = field(default=None, repr=False, compare=False)
 
     @property
     def top_candidate(self) -> Optional[RetrievedProtocol]:
@@ -415,6 +445,9 @@ class MedicalRAG:
         self,
         q_emb_norm: np.ndarray,
         top_k: Optional[int] = None,
+        mod_query_vec: Optional[np.ndarray] = None,
+        late_fusion_alpha: float = 0.25,
+        raw_pool_k: int = 6,
     ) -> Tuple[RetrievedProtocol, ...]:
         """Queries ChromaDB child cues with a precomputed query vector and max-pools by parent condition."""
         k_parents = self.top_k_parents if top_k is None else top_k
@@ -437,10 +470,41 @@ class MedicalRAG:
             if pid not in best_sim_by_parent or sim > best_sim_by_parent[pid]:
                 best_sim_by_parent[pid] = sim
 
-        ranked = sorted(best_sim_by_parent.items(), key=lambda kv: kv[1], reverse=True)[:k_parents]
+        raw_pool = sorted(best_sim_by_parent.items(), key=lambda kv: kv[1], reverse=True)[: max(k_parents, raw_pool_k)]
+
+        if mod_query_vec is not None and raw_pool and late_fusion_alpha > 0.0:
+            raw_pool_ids = {pid for pid, _ in raw_pool}
+            mod_res = self._collection.query(
+                query_embeddings=[mod_query_vec.astype(np.float32).tolist()],
+                n_results=n_fetch,
+                include=["metadatas", "distances"],
+            )
+            mod_metas = (mod_res.get("metadatas") or [[]])[0]
+            mod_dists = (mod_res.get("distances") or [[]])[0]
+            mod_best: Dict[str, float] = {}
+            for meta, dist in zip(mod_metas, mod_dists):
+                pid = str((meta or {}).get("parent_doc_id", ""))
+                if pid not in raw_pool_ids:
+                    continue
+                msim = float(1.0 - dist)
+                if msim > mod_best.get(pid, -1.0):
+                    mod_best[pid] = msim
+
+            fused = [
+                (pid, raw_sim + float(late_fusion_alpha) * max(0.0, mod_best.get(pid, raw_sim) - raw_sim))
+                for pid, raw_sim in raw_pool
+            ]
+            ranked = sorted(fused, key=lambda kv: kv[1], reverse=True)[:k_parents]
+        else:
+            ranked = raw_pool[:k_parents]
+
         return tuple(RetrievedProtocol(doc=self.docs_by_id[pid], similarity=sim) for pid, sim in ranked)
 
-    def prepare_turn(self, raw_utterance: str) -> TriagePrepResult:
+    def prepare_turn(
+        self,
+        raw_utterance: str,
+        profile_modifiers: Optional[str] = None,
+    ) -> TriagePrepResult:
         """
         Main Block 1 runtime entry point called on every Whisper transcript.
         Performs Stage-1 Clause-Max gating and, only if medical/ambiguous, retrieves
@@ -476,9 +540,19 @@ class MedicalRAG:
                 stage1_trigger="fast_bypass",
                 candidates=(),
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
+                query_embedding=embs[0],
             )
 
-        candidates = self.retrieve_parent_protocols_from_vector(embs[0], top_k=self.top_k_parents)
+        mod_vec = None
+        if profile_modifiers and profile_modifiers.strip():
+            mod_vec = self._embed_normalized(
+                [f"{raw_utterance} Patient context: {profile_modifiers.strip()}"]
+            )[0]
+        candidates = self.retrieve_parent_protocols_from_vector(
+            embs[0],
+            top_k=self.top_k_parents,
+            mod_query_vec=mod_vec,
+        )
         return TriagePrepResult(
             should_inject_rag=True,
             stage1_prob=p_cmax,
@@ -486,6 +560,7 @@ class MedicalRAG:
             stage1_trigger=trigger,
             candidates=candidates,
             latency_ms=(time.perf_counter() - t0) * 1000.0,
+            query_embedding=embs[0],
         )
 
     @staticmethod
