@@ -25,13 +25,16 @@ profiles:
       post_tts_tail_s: 0.25
     ai:
       llama_server_url: "http://127.0.0.1:8080"
-      whisper_mode: "server"          # "server" (0ms reload) or "cli" (0MB idle RAM)
+      whisper_mode: "faster_whisper"  # "faster_whisper", "server", or "cli"
       whisper_server_url: "http://127.0.0.1:8081/inference"
       whisper_cli_binary: "whisper-cli"
       whisper_model_path: "data/ggml-tiny.en-q5_1.bin"
       piper_voice_model: "data/en_US-lessac-medium.onnx"
       rag_corpus_dir: "data/rag_corpus"
-      chroma_persist_dir: "data/chroma_store"
+      chroma_clinical_dir: "data/chroma_clinical_db"
+      chroma_episodic_dir: "data/chroma_episodic_db"
+      triage_router_npz: "data/triage_router_model.npz"
+      triage_tau_gate: 0.12
       profile_path: "data/core_profile.json"
       med_schedule_path: "data/med_schedules.json"
       idle_flush_threshold_s: 30.0
@@ -68,7 +71,10 @@ profiles:
       whisper_model_path: "data/ggml-tiny.en-q5_1.bin"
       piper_voice_model: "data/en_US-lessac-medium.onnx"
       rag_corpus_dir: "data/rag_corpus"
-      chroma_persist_dir: "data/chroma_store"
+      chroma_clinical_dir: "data/chroma_clinical_db"
+      chroma_episodic_dir: "data/chroma_episodic_db"
+      triage_router_npz: "data/triage_router_model.npz"
+      triage_tau_gate: 0.12
       profile_path: "data/core_profile.json"
       med_schedule_path: "data/med_schedules.json"
       idle_flush_threshold_s: 30.0

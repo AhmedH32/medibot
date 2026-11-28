@@ -76,3 +76,8 @@ main_board/tests/fixtures/*.jpg
 main_board/tests/fixtures/*.png
 main_board/tests/eval_set/*.jpg
 main_board/tests/eval_set/*.png
+*.onnx.json
+main_board/data/chroma_episodic_db/
+main_board/data/core_profile.json
+main_board/data/med_schedules.json
+main_board/data/faster-whisper-*
