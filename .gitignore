@@ -42,3 +42,37 @@ mobile_app/ios/Pods/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Repo-wide AI weights (catches root-level yolo*.pt too)
+*.gguf
+*.onnx
+*.bin
+*.pt
+
+# Auto-generated ChromaDB index & 1-off corpus cleanup scratch
+main_board/data/chroma_clinical_db/
+main_board/data/cleanup_batches/
+main_board/data/cleanup_patches/
+
+# Heavy local vision test images & benchmark dumps (~32 MB)
+main_board/tests/artifacts/
+main_board/tests/fixtures/
+main_board/tests/eval_set/
+# Repo-wide AI weights (catches root-level yolo*.pt too)
+*.gguf
+*.onnx
+*.bin
+*.pt
+
+# Auto-generated ChromaDB indexes & one-off corpus cleanup scratch
+main_board/data/chroma_clinical_db/
+main_board/data/chroma_store/
+main_board/data/cleanup_batches/
+main_board/data/cleanup_patches/
+
+# Heavy local vision test images & benchmark dumps (~32 MB)
+main_board/tests/artifacts/
+main_board/tests/fixtures/*.jpg
+main_board/tests/fixtures/*.png
+main_board/tests/eval_set/*.jpg
+main_board/tests/eval_set/*.png
