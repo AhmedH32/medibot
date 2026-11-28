@@ -1,0 +1,183 @@
+{
+  "gate": {
+    "tau_gate": 0.2,
+    "forwarded": 87,
+    "info_bypassed": 30,
+    "medical_recall": 0.9625,
+    "critical_recall": 0.975
+  },
+  "methods": {
+    "Baseline_v2": {
+      "confusion_matrix": [
+        [
+          35,
+          4,
+          1
+        ],
+        [
+          5,
+          33,
+          2
+        ],
+        [
+          2,
+          6,
+          32
+        ]
+      ],
+      "mean_clinical_cost": 2.9667,
+      "total_clinical_cost": 356.0,
+      "stage1_info_fpr": 0.125,
+      "stage1_medical_recall": 0.9125,
+      "critical_recall": 0.8,
+      "critical_to_info_misses": 2,
+      "critical_to_adv_downgrades": 6,
+      "advisory_exact_recall": 0.825,
+      "advisory_to_crit_overescalations": 2,
+      "info_to_crit_false_alarms": 1,
+      "accuracy": 0.8333
+    },
+    "OptA_Argmax": {
+      "confusion_matrix": [
+        [
+          32,
+          4,
+          4
+        ],
+        [
+          2,
+          38,
+          0
+        ],
+        [
+          1,
+          9,
+          30
+        ]
+      ],
+      "mean_clinical_cost": 2.4917,
+      "total_clinical_cost": 299.0,
+      "stage1_info_fpr": 0.2,
+      "stage1_medical_recall": 0.9625,
+      "critical_recall": 0.75,
+      "critical_to_info_misses": 1,
+      "critical_to_adv_downgrades": 9,
+      "advisory_exact_recall": 0.95,
+      "advisory_to_crit_overescalations": 0,
+      "info_to_crit_false_alarms": 4,
+      "accuracy": 0.8333
+    },
+    "OptA_Safety": {
+      "confusion_matrix": [
+        [
+          38,
+          1,
+          1
+        ],
+        [
+          5,
+          35,
+          0
+        ],
+        [
+          11,
+          4,
+          25
+        ]
+      ],
+      "mean_clinical_cost": 10.1,
+      "total_clinical_cost": 1212.0,
+      "stage1_info_fpr": 0.05,
+      "stage1_medical_recall": 0.8,
+      "critical_recall": 0.625,
+      "critical_to_info_misses": 11,
+      "critical_to_adv_downgrades": 4,
+      "advisory_exact_recall": 0.875,
+      "advisory_to_crit_overescalations": 0,
+      "info_to_crit_false_alarms": 1,
+      "accuracy": 0.8167
+    },
+    "OptB1_Gemma": {
+      "confusion_matrix": [
+        [
+          35,
+          4,
+          1
+        ],
+        [
+          2,
+          36,
+          2
+        ],
+        [
+          1,
+          2,
+          37
+        ]
+      ],
+      "mean_clinical_cost": 1.4333,
+      "total_clinical_cost": 172.0,
+      "stage1_info_fpr": 0.125,
+      "stage1_medical_recall": 0.9625,
+      "critical_recall": 0.925,
+      "critical_to_info_misses": 1,
+      "critical_to_adv_downgrades": 2,
+      "advisory_exact_recall": 0.9,
+      "advisory_to_crit_overescalations": 2,
+      "info_to_crit_false_alarms": 1,
+      "accuracy": 0.9
+    },
+    "OptB2_GemmaG": {
+      "confusion_matrix": [
+        [
+          35,
+          5,
+          0
+        ],
+        [
+          2,
+          38,
+          0
+        ],
+        [
+          1,
+          3,
+          36
+        ]
+      ],
+      "mean_clinical_cost": 1.425,
+      "total_clinical_cost": 171.0,
+      "stage1_info_fpr": 0.125,
+      "stage1_medical_recall": 0.9625,
+      "critical_recall": 0.9,
+      "critical_to_info_misses": 1,
+      "critical_to_adv_downgrades": 3,
+      "advisory_exact_recall": 0.95,
+      "advisory_to_crit_overescalations": 0,
+      "info_to_crit_false_alarms": 0,
+      "accuracy": 0.9083
+    }
+  },
+  "option_a_resources": {
+    "disk_mb": 83.2,
+    "rss_delta_mb": 241.2,
+    "cpu_mean_ms": 124.3,
+    "cpu_p95_ms": 191.0
+  },
+  "OptB1_Gemma_resources": {
+    "extra_ram_mb": 0.0,
+    "format_adherence_pct": 54.0,
+    "mean_uncached_prompt_toks": 165.0,
+    "mean_tag_decode_toks": 7.3,
+    "laptop_gpu_mean_ms": 121.7,
+    "projected_pi5_tag_ms": 4738.0
+  },
+  "OptB2_GemmaG_resources": {
+    "extra_ram_mb": 0.0,
+    "format_adherence_pct": 100.0,
+    "mean_uncached_prompt_toks": 165.0,
+    "mean_tag_decode_toks": 7.3,
+    "laptop_gpu_mean_ms": 134.3,
+    "projected_pi5_tag_ms": 4738.0
+  }
+}

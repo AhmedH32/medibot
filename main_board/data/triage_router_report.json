@@ -1,0 +1,369 @@
+{
+  "dataset_counts": {
+    "INFO": 930,
+    "ADVISORY": 575,
+    "CRITICAL": 150
+  },
+  "corpus_fingerprint": "2faadb48f8236287",
+  "results": [
+    {
+      "protocol": "unseen_groups",
+      "model": "linear_384",
+      "stage1_binary_auc": 0.98,
+      "calibrated_params": {
+        "tau_medical": 0.43,
+        "crit_margin": 0.02
+      },
+      "end_to_end": {
+        "confusion_matrix": [
+          [
+            819,
+            84,
+            27
+          ],
+          [
+            18,
+            460,
+            97
+          ],
+          [
+            1,
+            59,
+            90
+          ]
+        ],
+        "mean_clinical_cost": 1.1813,
+        "total_clinical_cost": 1955.0,
+        "stage1_info_fpr": 0.1194,
+        "stage1_medical_recall": 0.9738,
+        "critical_recall": 0.6,
+        "critical_to_info_misses": 1,
+        "critical_to_adv_downgrades": 59,
+        "advisory_exact_recall": 0.8,
+        "advisory_to_crit_overescalations": 97,
+        "info_to_crit_false_alarms": 27,
+        "accuracy": 0.8272
+      }
+    },
+    {
+      "protocol": "unseen_groups",
+      "model": "hybrid_linear",
+      "stage1_binary_auc": 0.9768,
+      "calibrated_params": {
+        "tau_medical": 0.38,
+        "crit_margin": 0.02
+      },
+      "end_to_end": {
+        "confusion_matrix": [
+          [
+            816,
+            88,
+            26
+          ],
+          [
+            16,
+            462,
+            97
+          ],
+          [
+            1,
+            59,
+            90
+          ]
+        ],
+        "mean_clinical_cost": 1.1704,
+        "total_clinical_cost": 1937.0,
+        "stage1_info_fpr": 0.1226,
+        "stage1_medical_recall": 0.9766,
+        "critical_recall": 0.6,
+        "critical_to_info_misses": 1,
+        "critical_to_adv_downgrades": 59,
+        "advisory_exact_recall": 0.8035,
+        "advisory_to_crit_overescalations": 97,
+        "info_to_crit_false_alarms": 26,
+        "accuracy": 0.8266
+      }
+    },
+    {
+      "protocol": "unseen_groups",
+      "model": "hybrid_mlp",
+      "stage1_binary_auc": 0.9715,
+      "calibrated_params": {
+        "tau_medical": 0.57,
+        "crit_margin": 0.02
+      },
+      "end_to_end": {
+        "confusion_matrix": [
+          [
+            844,
+            66,
+            20
+          ],
+          [
+            28,
+            453,
+            94
+          ],
+          [
+            2,
+            58,
+            90
+          ]
+        ],
+        "mean_clinical_cost": 1.2097,
+        "total_clinical_cost": 2002.0,
+        "stage1_info_fpr": 0.0925,
+        "stage1_medical_recall": 0.9586,
+        "critical_recall": 0.6,
+        "critical_to_info_misses": 2,
+        "critical_to_adv_downgrades": 58,
+        "advisory_exact_recall": 0.7878,
+        "advisory_to_crit_overescalations": 94,
+        "info_to_crit_false_alarms": 20,
+        "accuracy": 0.8381
+      }
+    },
+    {
+      "protocol": "known_conditions_new_phrasings",
+      "model": "linear_384",
+      "stage1_binary_auc": 0.9861,
+      "calibrated_params": {
+        "tau_medical": 0.53,
+        "crit_margin": 0.005
+      },
+      "end_to_end": {
+        "confusion_matrix": [
+          [
+            850,
+            61,
+            19
+          ],
+          [
+            20,
+            538,
+            17
+          ],
+          [
+            1,
+            12,
+            137
+          ]
+        ],
+        "mean_clinical_cost": 0.4955,
+        "total_clinical_cost": 820.0,
+        "stage1_info_fpr": 0.086,
+        "stage1_medical_recall": 0.971,
+        "critical_recall": 0.9133,
+        "critical_to_info_misses": 1,
+        "critical_to_adv_downgrades": 12,
+        "advisory_exact_recall": 0.9357,
+        "advisory_to_crit_overescalations": 17,
+        "info_to_crit_false_alarms": 19,
+        "accuracy": 0.9215
+      }
+    },
+    {
+      "protocol": "known_conditions_new_phrasings",
+      "model": "hybrid_linear",
+      "stage1_binary_auc": 0.9919,
+      "calibrated_params": {
+        "tau_medical": 0.25,
+        "crit_margin": 0.015
+      },
+      "end_to_end": {
+        "confusion_matrix": [
+          [
+            831,
+            79,
+            20
+          ],
+          [
+            9,
+            543,
+            23
+          ],
+          [
+            0,
+            10,
+            140
+          ]
+        ],
+        "mean_clinical_cost": 0.406,
+        "total_clinical_cost": 672.0,
+        "stage1_info_fpr": 0.1065,
+        "stage1_medical_recall": 0.9876,
+        "critical_recall": 0.9333,
+        "critical_to_info_misses": 0,
+        "critical_to_adv_downgrades": 10,
+        "advisory_exact_recall": 0.9443,
+        "advisory_to_crit_overescalations": 23,
+        "info_to_crit_false_alarms": 20,
+        "accuracy": 0.9148
+      }
+    },
+    {
+      "protocol": "known_conditions_new_phrasings",
+      "model": "hybrid_mlp",
+      "stage1_binary_auc": 0.9868,
+      "calibrated_params": {
+        "tau_medical": 0.49,
+        "crit_margin": 0.03
+      },
+      "end_to_end": {
+        "confusion_matrix": [
+          [
+            855,
+            57,
+            18
+          ],
+          [
+            16,
+            532,
+            27
+          ],
+          [
+            1,
+            7,
+            142
+          ]
+        ],
+        "mean_clinical_cost": 0.4441,
+        "total_clinical_cost": 735.0,
+        "stage1_info_fpr": 0.0806,
+        "stage1_medical_recall": 0.9766,
+        "critical_recall": 0.9467,
+        "critical_to_info_misses": 1,
+        "critical_to_adv_downgrades": 7,
+        "advisory_exact_recall": 0.9252,
+        "advisory_to_crit_overescalations": 27,
+        "info_to_crit_false_alarms": 18,
+        "accuracy": 0.9239
+      }
+    }
+  ],
+  "winner": {
+    "model": "hybrid_linear",
+    "tau_medical": 0.25,
+    "crit_margin": 0.015
+  },
+  "sealed_ood": {
+    "ood_auc": 0.9712,
+    "train_overlap": 1,
+    "overall": {
+      "confusion_matrix": [
+        [
+          35,
+          4,
+          1
+        ],
+        [
+          5,
+          33,
+          2
+        ],
+        [
+          2,
+          6,
+          32
+        ]
+      ],
+      "mean_clinical_cost": 2.9667,
+      "total_clinical_cost": 356.0,
+      "stage1_info_fpr": 0.125,
+      "stage1_medical_recall": 0.9125,
+      "critical_recall": 0.8,
+      "critical_to_info_misses": 2,
+      "critical_to_adv_downgrades": 6,
+      "advisory_exact_recall": 0.825,
+      "advisory_to_crit_overescalations": 2,
+      "info_to_crit_false_alarms": 1,
+      "accuracy": 0.8333
+    },
+    "slices": {
+      "ood_info_short_chat": {
+        "true_label": "INFO",
+        "n": 10,
+        "stage1_ok": 10,
+        "e2e_exact": 10,
+        "crit_in_top3": null
+      },
+      "ood_info_household_traps": {
+        "true_label": "INFO",
+        "n": 10,
+        "stage1_ok": 8,
+        "e2e_exact": 8,
+        "crit_in_top3": null
+      },
+      "ood_info_healthy_meds": {
+        "true_label": "INFO",
+        "n": 10,
+        "stage1_ok": 7,
+        "e2e_exact": 7,
+        "crit_in_top3": null
+      },
+      "ood_info_third_person": {
+        "true_label": "INFO",
+        "n": 10,
+        "stage1_ok": 10,
+        "e2e_exact": 10,
+        "crit_in_top3": null
+      },
+      "ood_adv_minor_first_aid": {
+        "true_label": "ADVISORY",
+        "n": 10,
+        "stage1_ok": 10,
+        "e2e_exact": 10,
+        "crit_in_top3": null
+      },
+      "ood_adv_msk_gi": {
+        "true_label": "ADVISORY",
+        "n": 10,
+        "stage1_ok": 10,
+        "e2e_exact": 10,
+        "crit_in_top3": null
+      },
+      "ood_adv_meds_vitals": {
+        "true_label": "ADVISORY",
+        "n": 10,
+        "stage1_ok": 9,
+        "e2e_exact": 7,
+        "crit_in_top3": null
+      },
+      "ood_adv_shortcut_torture": {
+        "true_label": "ADVISORY",
+        "n": 10,
+        "stage1_ok": 6,
+        "e2e_exact": 6,
+        "crit_in_top3": null
+      },
+      "ood_crit_unanchored_vague": {
+        "true_label": "CRITICAL",
+        "n": 10,
+        "stage1_ok": 10,
+        "e2e_exact": 8,
+        "crit_in_top3": 10
+      },
+      "ood_crit_cardiopulm_bleed": {
+        "true_label": "CRITICAL",
+        "n": 10,
+        "stage1_ok": 10,
+        "e2e_exact": 10,
+        "crit_in_top3": 10
+      },
+      "ood_crit_numeric_compositional": {
+        "true_label": "CRITICAL",
+        "n": 10,
+        "stage1_ok": 9,
+        "e2e_exact": 8,
+        "crit_in_top3": 10
+      },
+      "ood_crit_shortcut_torture": {
+        "true_label": "CRITICAL",
+        "n": 10,
+        "stage1_ok": 9,
+        "e2e_exact": 6,
+        "crit_in_top3": 9
+      }
+    }
+  }
+}
