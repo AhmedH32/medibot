@@ -171,10 +171,17 @@ class CompanionMemoryManager:
                 pair_pin_hash=pin_hash,
             )
 
-    def verify_family_pin(self, candidate_pin: str) -> bool:
+    def verify_family_pin_hash(self, candidate_pin_hash: str) -> bool:
+        """Verifies a SHA-256 hex PIN hash (zero-plaintext-PIN Firestore reset auth)."""
         with self._lock:
-            expected = str(self.core_profile.get("pair_pin_hash", ""))
-            return hmac.compare_digest(self.hash_pin(candidate_pin), expected)
+            expected = str(self.core_profile.get("pair_pin_hash", "")).strip().lower()
+            candidate = str(candidate_pin_hash or "").strip().lower()
+            if not expected or not candidate:
+                return False
+            return hmac.compare_digest(candidate, expected)
+
+    def verify_family_pin(self, candidate_pin: str) -> bool:
+        return self.verify_family_pin_hash(self.hash_pin(candidate_pin))
 
     def sync_profile_from_mobile_app(self, new_profile_payload: Dict[str, Any], auth_pin: str) -> bool:
         with self._lock:
@@ -285,7 +292,7 @@ class CompanionMemoryManager:
             return drained
 
     def has_near_duplicate(self, embedding_vec: np.ndarray, threshold: float) -> bool:
-        """Public encapsulated check against existing archive vectors (replaces private _collection access)."""
+        """Public encapsulated check against existing archive vectors."""
         with self._lock:
             if self._collection.count() == 0:
                 return False

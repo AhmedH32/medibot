@@ -82,3 +82,11 @@ main_board/data/core_profile.json
 main_board/data/med_schedules.json
 main_board/data/faster-whisper-*
 main_board/data/firebase_local_mirror/
+main_board/data/firebase_service_account.json
+mobile_app/.env
+mobile_app/.env.local
+mobile_app/google-services.json
+mobile_app/.expo/
+mobile_app/android/
+mobile_app/ios/
+*.apk

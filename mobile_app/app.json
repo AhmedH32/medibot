@@ -1,0 +1,50 @@
+{
+  "expo": {
+    "name": "MediBot Companion",
+    "slug": "medibot-companion",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0F172A"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.medibot.companion"
+    },
+    "android": {
+      "package": "com.medibot.companion",
+      "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png",
+        "backgroundColor": "#0F172A"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE",
+        "android.permission.ACCESS_NOTIFICATION_POLICY"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow MediBot Companion to scan Wi-Fi or robot pairing QR codes."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#DC2626",
+          "sounds": ["./assets/sounds/emergency_siren.wav"]
+        }
+      ]
+    ]
+  }
+}

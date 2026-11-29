@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function validPinHash(robotId) {
+      return request.resource.data.pair_pin_hash is string
+        && exists(/databases/$(database)/documents/robots/$(robotId))
+        && request.resource.data.pair_pin_hash == get(/databases/$(database)/documents/robots/$(robotId)).data.pair_pin_hash;
+    }
+
+    match /robots/{robotId} {
+      // Allow read for PIN verification; allow initial provisioning create or matching-PIN update
+      allow read: if true;
+      allow create: if request.resource.data.pair_pin_hash is string
+                    && request.resource.data.pair_pin_hash.size() == 64;
+      allow update: if request.resource.data.pair_pin_hash is string
+                    && resource.data.pair_pin_hash is string
+                    && request.resource.data.pair_pin_hash == resource.data.pair_pin_hash;
+
+      // Config, medication schedules, reset commands, and FCM tokens require matching pair_pin_hash
+      match /config/user_profile {
+        allow read: if true;
+        allow write: if validPinHash(robotId);
+      }
+
+      match /schedules/medications {
+        allow read: if true;
+        allow write: if validPinHash(robotId);
+      }
+
+      match /commands/reset {
+        allow read: if true;
+        allow write: if validPinHash(robotId);
+      }
+
+      match /fcm_tokens/{deviceId} {
+        allow read: if false;
+        allow write: if validPinHash(robotId);
+      }
+
+      // Status heartbeats and event logs are written by the Pi 5 Admin SDK (bypasses rules); read-only for clients
+      match /status/robot_state {
+        allow read: if true;
+        allow write: if false;
+      }
+
+      match /events_log/{eventId} {
+        allow read: if true;
+        allow write: if false;
+      }
+    }
+  }
+}
