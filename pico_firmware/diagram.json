@@ -215,7 +215,7 @@
     ],
     [
       "sonR:TRIG",
-      "pico:GP18",
+      "pico:GP21",
       "green",
       []
     ],

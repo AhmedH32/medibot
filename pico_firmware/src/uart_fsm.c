@@ -1,3 +1,4 @@
+#include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/uart.h"
 #include "uart_fsm.h"
@@ -5,16 +6,16 @@
 
 #define PI_UART uart0
 
-typedef enum { SEARCH_SENTINEL, READ_VX, READ_WZ, READ_FLAGS, VERIFY_CHECKSUM } fsm_state_t;
-
-static fsm_state_t state = SEARCH_SENTINEL;
-static int8_t  vx, wz;
-static uint8_t flags;
-static cmd_t   cmd;
-static uint32_t errors;
-volatile uint64_t last_valid_packet_us;
+static uint8_t  rx_buf[CMD_PACKET_SIZE];
+static uint8_t  rx_len = 0;
+static cmd_t    cmd;
+static uint32_t errors = 0;
+volatile uint64_t last_valid_packet_us = 0;
 
 void uart_fsm_init(void) {
+    rx_len = 0;
+    errors = 0;
+    memset(&cmd, 0, sizeof(cmd));
     uart_init(PI_UART, UART_BAUD);
     gpio_set_function(PIN_UART_TX, GPIO_FUNC_UART);
     gpio_set_function(PIN_UART_RX, GPIO_FUNC_UART);
@@ -22,25 +23,39 @@ void uart_fsm_init(void) {
     uart_set_fifo_enabled(PI_UART, true);
 }
 
+static void resync_buffer(void) {
+    // Shift past the rejected sentinel and keep any subsequent 0xAA already buffered
+    for (uint8_t i = 1; i < rx_len; i++) {
+        if (rx_buf[i] == CMD_SENTINEL) {
+            uint8_t rem = (uint8_t)(rx_len - i);
+            memmove(rx_buf, rx_buf + i, rem);
+            rx_len = rem;
+            return;
+        }
+    }
+    rx_len = 0;
+}
+
 void uart_fsm_poll(void) {
     while (uart_is_readable(PI_UART)) {
         uint8_t b = uart_getc(PI_UART);
-        switch (state) {
-        case SEARCH_SENTINEL:
-            if (b == CMD_SENTINEL) state = READ_VX;
-            break;
-        case READ_VX:    vx = (int8_t)b;  state = READ_WZ;    break;
-        case READ_WZ:    wz = (int8_t)b;  state = READ_FLAGS; break;
-        case READ_FLAGS: flags = b;       state = VERIFY_CHECKSUM; break;
-        case VERIFY_CHECKSUM:
-            if (b == (uint8_t)(vx + wz + flags)) {            // CS = (Vx + Wz + Flags) & 0xFF
-                cmd.vx_cms = vx; cmd.wz_dps = wz; cmd.flags = flags;
+        if (rx_len == 0 && b != CMD_SENTINEL) {
+            continue;
+        }
+        rx_buf[rx_len++] = b;
+
+        if (rx_len == CMD_PACKET_SIZE) {
+            uint8_t expected_cs = (uint8_t)(rx_buf[1] + rx_buf[2] + rx_buf[3]);
+            if (rx_buf[4] == expected_cs) {
+                cmd.vx_cms = (int8_t)rx_buf[1];
+                cmd.wz_dps = (int8_t)rx_buf[2];
+                cmd.flags  = rx_buf[3];
                 last_valid_packet_us = time_us_64();
+                rx_len = 0;
             } else {
-                errors++;                                       // discard the whole frame
+                errors++;
+                resync_buffer();
             }
-            state = SEARCH_SENTINEL;
-            break;
         }
     }
 }

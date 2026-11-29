@@ -20,7 +20,8 @@
 #define PIN_STBY           12
 #define PIN_ENC_L_A        14         // B = 15, PIO0
 #define PIN_ENC_R_A        16         // B = 17, PIO1
-#define PIN_SONAR_TRIG     18         // shared trigger for both HC-SR04
+#define PIN_SONAR_L_TRIG   18         // dedicated left HC-SR04 trigger
+#define PIN_SONAR_R_TRIG   21         // dedicated right HC-SR04 trigger
 #define PIN_SONAR_L_ECHO   19         // via 1k/2k divider!
 #define PIN_SONAR_R_ECHO   20         // via 1k/2k divider!
 #define PIN_BATT_ADC       26         // via 10k/2.7k divider
@@ -41,7 +42,7 @@
 #define SLEW_FULL_SCALE_MS    150       // 100% / 150 ms = 6.67% per 10 ms tick
 #define WATCHDOG_CHECK_MS     5
 #define MOTOR_TICK_MS         10
-#define SONAR_WINDOW_MS       30
+#define SONAR_WINDOW_MS       60
 #define PID_PERIOD_MS         50        // 20 Hz
 #define SAFETY_PERIOD_MS      100       // stall check, battery, telemetry (10 Hz)
 

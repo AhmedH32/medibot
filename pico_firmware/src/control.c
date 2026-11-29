@@ -13,24 +13,35 @@
 #include "pid.h"
 
 #define DEG2RAD 0.017453293f
+#if PHASE2_CLOSED_LOOP
 static const float TICKS_PER_CM = ENC_TICKS_PER_REV / (3.14159265f * WHEEL_DIAMETER_CM);
+#endif
 
 static pid_ctrl_t pid[2];
 static float pid_duty[2], target_v[2];
-static bool  comm_lost, stalled, obstacle_active, prev_dlg;
-static float last_vx, last_wz, held_vx, held_wz;
+static bool  comm_lost, stalled, obstacle_active;
 static uint8_t stall_cnt;
 
-static void log_err(const char *m) { if (stdio_usb_connected()) printf("%s\n", m); }   // never blocks without a host
+static void log_err(const char *m) { if (stdio_usb_connected()) printf("%s\n", m); }
 
 void control_init(void) {
-    for (int i = 0; i < 2; i++) pid_init(&pid[i], PID_KP, PID_KI, PID_KD, PID_I_CLAMP, -1.0f, 1.0f);
+    comm_lost = false;
+    stalled = false;
+    obstacle_active = false;
+    stall_cnt = 0;
+    for (int i = 0; i < 2; i++) {
+        pid_init(&pid[i], PID_KP, PID_KI, PID_KD, PID_I_CLAMP, -1.0f, 1.0f);
+        pid_duty[i] = 0.0f;
+        target_v[i] = 0.0f;
+    }
 }
+
 bool control_motor_stalled(void) { return stalled; }
 
 static void reset_loops(void) {
     pid_reset(&pid[0]); pid_reset(&pid[1]);
-    pid_duty[0] = pid_duty[1] = 0; stall_cnt = 0;
+    pid_duty[0] = pid_duty[1] = 0.0f;
+    stall_cnt = 0;
 }
 
 // Spec 2.2.4: no valid frame for >= 200 ms -> STBY low, PWM 0, log ERR_WATCHDOG_TIMEOUT
@@ -46,27 +57,31 @@ void control_watchdog_check(uint64_t now_us) {
 }
 
 void control_tick_10ms(float dt) {
-    if (comm_lost) return;                                    // already e-stopped
+    if (comm_lost) return;
 
     cmd_t c;
     uart_fsm_get_cmd(&c);
-    if (c.flags & FLAG_EMERGENCY_FALL)        { motors_brake(); reset_loops(); return; }   // hard lock
-    if (!(c.flags & FLAG_MOTOR_ENABLE))       { motors_estop(); reset_loops(); stalled = false; return; }
+    if (c.flags & FLAG_EMERGENCY_FALL)  { motors_brake(); reset_loops(); return; }
+    if (!(c.flags & FLAG_MOTOR_ENABLE)) { motors_estop(); reset_loops(); stalled = false; return; }
 
-    float vx = c.vx_cms, wz = c.wz_dps;
+    float vx = (float)c.vx_cms;
+    float wz = (float)c.wz_dps;
 
-    // Audio dialogue: hold the velocity from just before the flag rose (the slew limiter keeps it smooth)
-    bool dlg = c.flags & FLAG_DIALOGUE_ACTIVE;
-    if (dlg) { if (!prev_dlg) { held_vx = last_vx; held_wz = last_wz; } vx = held_vx; wz = held_wz; }
-    else     { last_vx = vx; last_wz = wz; }
-    prev_dlg = dlg;
+    // Audio dialogue active: enforce smooth slew-limited deceleration to 0, 0 (Hold Position)
+    if (c.flags & FLAG_DIALOGUE_ACTIVE) {
+        vx = 0.0f;
+        wz = 0.0f;
+    }
 
     // Sonar override (spec 3.3.4): either sensor < 20 cm -> Vx = 0 if moving forward, keep Wz
-    bool obst = sonar_min_cm() < OBSTACLE_STOP_CM, zero_now = false;
-    if (obst && vx > 0) {
-        vx = 0;
+    bool obst = sonar_min_cm() < OBSTACLE_STOP_CM;
+    bool zero_now = false;
+    if (obst && vx > 0.0f) {
+        vx = 0.0f;
         if (!obstacle_active) { obstacle_active = true; zero_now = true; }
-    } else if (!obst) obstacle_active = false;
+    } else if (!obst) {
+        obstacle_active = false;
+    }
 
     // Stall latch: stays stopped until the Pi commands zero velocity (or clears the enable bit)
     if (stalled) {
@@ -75,7 +90,7 @@ void control_tick_10ms(float dt) {
     }
 
     motors_run();
-    if (zero_now) { motors_zero_now(); reset_loops(); }       // forward PWM drops to 0 immediately
+    if (zero_now) { motors_zero_now(); reset_loops(); }
 
     // Differential drive kinematics (spec eq. 2)
     float half = wz * DEG2RAD * (WHEELBASE_CM * 0.5f);
@@ -90,12 +105,13 @@ void control_tick_10ms(float dt) {
         if (target_v[i] != 0.0f) duty[i] += target_v[i] / MAX_WHEEL_SPEED_CMS;
 #endif
 #else
-        duty[i] = target_v[i] / MAX_WHEEL_SPEED_CMS;          // Phase 1: open loop
+        duty[i] = target_v[i] / MAX_WHEEL_SPEED_CMS;
 #endif
-        if (duty[i] > 1.0f) duty[i] = 1.0f; else if (duty[i] < -1.0f) duty[i] = -1.0f;
+        if (duty[i] > 1.0f) duty[i] = 1.0f;
+        else if (duty[i] < -1.0f) duty[i] = -1.0f;
     }
     motors_set_duty(duty[0], duty[1]);
-    motors_update(dt);                                        // slew: max 6.67 % per 10 ms
+    motors_update(dt);
 }
 
 void control_pid_tick(float dt) {
@@ -104,8 +120,8 @@ void control_pid_tick(float dt) {
 #if PHASE2_CLOSED_LOOP
     int16_t meas[2] = {dl, dr};
     for (int i = 0; i < 2; i++) {
-        if (comm_lost || stalled || target_v[i] == 0.0f) { pid_reset(&pid[i]); pid_duty[i] = 0; continue; }
-        float target_ticks = target_v[i] * TICKS_PER_CM * dt;            // ticks per 50 ms
+        if (comm_lost || stalled || target_v[i] == 0.0f) { pid_reset(&pid[i]); pid_duty[i] = 0.0f; continue; }
+        float target_ticks = target_v[i] * TICKS_PER_CM * dt;
         pid_duty[i] = pid_update(&pid[i], target_ticks, (float)meas[i], dt);
     }
 #else
@@ -126,8 +142,8 @@ void control_stall_tick(void) {
     stall_cnt = bad ? stall_cnt + 1 : 0;
     if (stall_cnt >= STALL_CHECKS && !stalled) {
         stalled = true;
-        motors_estop();                                       // STBY low immediately
-        pid_reset(&pid[0]); pid_reset(&pid[1]);               // integrals to zero
+        motors_estop();
+        pid_reset(&pid[0]); pid_reset(&pid[1]);
         log_err("ERR_MOTOR_STALL");
     }
 #else
