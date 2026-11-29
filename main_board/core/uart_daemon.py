@@ -144,8 +144,13 @@ class UARTDaemon:
                 eff_wz = cmd.wz
                 eff_flags = cmd.flags
 
+                # Highest Priority: Emergency Fall Hard Lock outranks stall/sonar reflexes
+                if eff_flags & FLAG_EMERGENCY_FALL:
+                    eff_vx = 0
+                    eff_wz = 0
+
                 # Reflex A: Carpet/Wall Motor Stall Cooldown (2.0s hold)
-                if now < self._stall_recovery_until:
+                elif now < self._stall_recovery_until:
                     eff_vx = 0
                     eff_wz = 0
                     eff_flags = 0  # Drop STBY to let TB6612FNG cool down

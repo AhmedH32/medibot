@@ -9,7 +9,7 @@ import sys
 import os
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from core.protocol import CommandPacket, TelemetryStreamParser, FLAG_MOTOR_ENABLE
+from core.protocol import CommandPacket, TelemetryPacket, TelemetryStreamParser, FLAG_MOTOR_ENABLE, FLAG_DIALOGUE_ACTIVE
 from core.uart_daemon import UARTDaemon
 from hal.serial_link import SerialLink
 from tests.mock_pico import MockPicoServer
@@ -111,4 +111,32 @@ def test_uart_daemon_odometry_and_safety_reflexes(mock_pico):
         assert mock_pico.current_cmd.flags == 0, "Daemon failed to drop motor enable flag on stall alert"
     finally:
         mock_pico.sim_is_stalled = False
+        daemon.stop()
+
+def test_int16_high_speed_ticks_and_dialogue_hold(mock_pico):
+    """Gate 5: Verify 10-byte int16 raw ticks (>127/100ms) match C firmware wire layout & dialogue stops motion."""
+    # Exact 10-byte wire frame emitted by pico_firmware/src/telemetry.c
+    c_payload = bytes([0xF4, 0x08, 0x01, 0x5E, 0xFE, 0xDE, 15, 100 | 0x80])
+    c_frame = bytes([0x55]) + c_payload + bytes([sum(c_payload) & 0xFF])
+    parsed = TelemetryPacket.unpack(c_frame)
+    assert parsed is not None
+    assert parsed.pitch == -12 and parsed.roll == 8
+    assert parsed.delta_ticks_left == 350 and parsed.delta_ticks_right == -290
+    assert parsed.sonar_dist_cm == 15 and parsed.battery_pct == 100 and parsed.is_stalled is True
+
+    mock_pico.sim_sonar_cm = 150
+    mock_pico.sim_is_stalled = False
+    daemon = UARTDaemon(port_url="socket://127.0.0.1:5555", tx_hz=50, sonar_stop_cm=20)
+    try:
+        daemon.start()
+        daemon.set_command(vx=50, wz=0, flags=FLAG_MOTOR_ENABLE)
+        time.sleep(0.30)
+        tel_fast = daemon.get_telemetry()
+        assert tel_fast is not None and tel_fast.delta_ticks_left > 250, f"int16 ticks saturated: {tel_fast}"
+
+        daemon.set_command(vx=50, wz=20, flags=FLAG_MOTOR_ENABLE | FLAG_DIALOGUE_ACTIVE)
+        time.sleep(0.25)
+        tel_dlg = daemon.get_telemetry()
+        assert tel_dlg is not None and tel_dlg.delta_ticks_left == 0 and tel_dlg.delta_ticks_right == 0
+    finally:
         daemon.stop()

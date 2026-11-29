@@ -17,6 +17,7 @@ from core.protocol import (
     CMD_FRAME_SIZE,
     FLAG_MOTOR_ENABLE,
     FLAG_EMERGENCY_FALL,
+    FLAG_DIALOGUE_ACTIVE,
 )
 
 
@@ -114,6 +115,7 @@ class MockPicoServer:
                 self.watchdog_triggered
                 or not (self.current_cmd.flags & FLAG_MOTOR_ENABLE)
                 or (self.current_cmd.flags & FLAG_EMERGENCY_FALL)
+                or (self.current_cmd.flags & FLAG_DIALOGUE_ACTIVE)
             ):
                 delta_l = 0
                 delta_r = 0
@@ -124,8 +126,8 @@ class MockPicoServer:
                 v_left = v_x - (w_rad * self.wheelbase_cm / 2.0)
                 v_right = v_x + (w_rad * self.wheelbase_cm / 2.0)
 
-                delta_l = int(max(-127, min(127, (v_left * dt) / self.cm_per_tick)))
-                delta_r = int(max(-127, min(127, (v_right * dt) / self.cm_per_tick)))
+                delta_l = int(max(-32768, min(32767, (v_left * dt) / self.cm_per_tick)))
+                delta_r = int(max(-32768, min(32767, (v_right * dt) / self.cm_per_tick)))
 
             tel = TelemetryPacket(
                 pitch=self.sim_pitch,
