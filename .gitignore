@@ -81,3 +81,4 @@ main_board/data/chroma_episodic_db/
 main_board/data/core_profile.json
 main_board/data/med_schedules.json
 main_board/data/faster-whisper-*
+main_board/data/firebase_local_mirror/

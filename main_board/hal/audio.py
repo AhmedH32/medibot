@@ -8,7 +8,8 @@ Hardware Abstraction Layer for MediBot Subsystem 4 Audio:
 - `WhisperASRClient`: Supports `faster_whisper` (in-process CTranslate2 INT8, zero disk I/O),
   `server` (`whisper-server` HTTP), `cli` (`whisper-cli`), and injectable `transcribe_fn`.
 - `PiperTTSClient`: Persistent in-process `PiperVoice` (`onnxruntime`) with instant
-  `stop_playback()` preemption and defensive `piper-tts` 1.3+/1.8+ chunk decoding.
+  `stop_playback()` preemption, `ignore_stop` priority announcements, and defensive
+  `piper-tts` 1.3+/1.8+ chunk decoding.
 """
 
 from collections import deque
@@ -302,7 +303,7 @@ class WhisperASRClient:
             return self._fw_model
 
     def warmup(self) -> None:
-        if self.mode == 'faster_whisper' and self._transcribe_fn is None:
+        if self.mode == "faster_whisper" and self._transcribe_fn is None:
             self._get_faster_whisper_model()
 
     def transcribe(self, pcm_int16: np.ndarray, sample_rate: int = 16000) -> str:
@@ -386,8 +387,8 @@ class WhisperASRClient:
 class PiperTTSClient:
     """
     Persistent Piper TTS client for gapless clause-level synthesis.
-    Loads `piper.PiperVoice` once into `onnxruntime`; supports `stop_playback()` preemption
-    and injectable `speak_fn` for deterministic offline testing.
+    Loads `piper.PiperVoice` once into `onnxruntime`; supports `stop_playback()` preemption,
+    `ignore_stop=True` for critical FSM announcements, and injectable `speak_fn` for testing.
     """
 
     def __init__(
@@ -401,6 +402,7 @@ class PiperTTSClient:
         self._speak_fn = speak_fn
         self._voice: Optional[Any] = None
         self._stop_event = threading.Event()
+        self._play_lock = threading.Lock()
 
         if self._speak_fn is None and voice_model_path and os.path.exists(voice_model_path):
             try:
@@ -424,32 +426,35 @@ class PiperTTSClient:
     def reset_stop(self) -> None:
         self._stop_event.clear()
 
-    def speak_clause(self, text: str) -> None:
+    def speak_clause(self, text: str, ignore_stop: bool = False) -> None:
         clean = (text or "").strip()
-        if not clean or self._stop_event.is_set():
+        if not clean or (not ignore_stop and self._stop_event.is_set()):
             return
         if self._speak_fn is not None:
             self._speak_fn(clean)
             return
         if self._voice is not None:
-            try:
-                import sounddevice as sd  # type: ignore
+            with self._play_lock:
+                if not ignore_stop and self._stop_event.is_set():
+                    return
+                try:
+                    import sounddevice as sd  # type: ignore
 
-                audio_chunks: List[np.ndarray] = []
-                sample_rate = int(getattr(getattr(self._voice, "config", None), "sample_rate", 22050))
-                for chunk in self._voice.synthesize(clean):
-                    if self._stop_event.is_set():
-                        return
-                    raw_bytes = getattr(chunk, "audio_int16_bytes", None)
-                    if raw_bytes is None:
-                        raw_bytes = bytes(chunk)
-                    if hasattr(chunk, "sample_rate") and chunk.sample_rate:
-                        sample_rate = int(chunk.sample_rate)
-                    audio_chunks.append(np.frombuffer(raw_bytes, dtype=np.int16))
-                if audio_chunks and not self._stop_event.is_set():
-                    pcm = np.concatenate(audio_chunks)
-                    sd.play(pcm, samplerate=sample_rate, device=self.output_device, blocking=True)
-                return
-            except Exception as e:
-                logger.warning("Piper in-process playback failed (%s); falling back to log.", e)
+                    audio_chunks: List[np.ndarray] = []
+                    sample_rate = int(getattr(getattr(self._voice, "config", None), "sample_rate", 22050))
+                    for chunk in self._voice.synthesize(clean):
+                        if not ignore_stop and self._stop_event.is_set():
+                            return
+                        raw_bytes = getattr(chunk, "audio_int16_bytes", None)
+                        if raw_bytes is None:
+                            raw_bytes = bytes(chunk)
+                        if hasattr(chunk, "sample_rate") and chunk.sample_rate:
+                            sample_rate = int(chunk.sample_rate)
+                        audio_chunks.append(np.frombuffer(raw_bytes, dtype=np.int16))
+                    if audio_chunks and (ignore_stop or not self._stop_event.is_set()):
+                        pcm = np.concatenate(audio_chunks)
+                        sd.play(pcm, samplerate=sample_rate, device=self.output_device, blocking=True)
+                    return
+                except Exception as e:
+                    logger.warning("Piper in-process playback failed (%s); falling back to log.", e)
         logger.info("[PiperTTS-Stub] %s", clean)

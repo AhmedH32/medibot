@@ -1,8 +1,8 @@
 """
 Two-Tier Companion Memory Engine powered by ChromaDB (`ONNXMiniLM_L6_V2`):
 - Tier 1 (`core_profile.json` & `med_schedules.json`): Mobile-app-synced elder profile
-  authenticated by 6-digit pairing PIN (`hmac.compare_digest`), persisted via atomic
-  temp-file + `fsync` + `os.replace()`, with Slot-0 KV-cache re-warm tracking.
+  authenticated by 6-digit pairing PIN (`hmac.compare_digest`) or trusted Firestore sync,
+  persisted via atomic temp-file + `fsync` + `os.replace()`, with Slot-0 KV-cache re-warm tracking.
 - Tier 2 (ChromaDB `medibot_episodic_memories` in dedicated `chroma_episodic_db`):
   Thread-safe turn buffer flushed after `idle_flush_threshold_s` (30.0s) of silence,
   reusing Stage-1 embeddings (zero duplicate ONNX calls) and tracking `compacted` /
@@ -55,6 +55,19 @@ def _atomic_write_json(target_path: str, payload: Any) -> None:
 
 
 class CompanionMemoryManager:
+    _PROFILE_SYNC_KEYS: Tuple[str, ...] = (
+        "updated_epoch",
+        "user_name",
+        "age",
+        "blood_type",
+        "takes_blood_thinners",
+        "known_conditions",
+        "allergies",
+        "first_aid_kit_location",
+        "primary_family_contact",
+        "daily_digest_note",
+    )
+
     def __init__(
         self,
         profile_file_path: str,
@@ -131,6 +144,15 @@ class CompanionMemoryManager:
     def _save_core_profile(self) -> None:
         _atomic_write_json(self.profile_file_path, self.core_profile)
 
+    def is_provisioned(self) -> bool:
+        """True only after real QR provisioning saved a non-default PIN hash on disk."""
+        with self._lock:
+            if not os.path.exists(self.profile_file_path):
+                return False
+            pin_hash = str(self.core_profile.get("pair_pin_hash", ""))
+            robot_id = str(self.core_profile.get("robot_id", "")).strip()
+            return bool(robot_id) and bool(pin_hash) and pin_hash != self.hash_pin("000000")
+
     def apply_qr_provisioning(self, qr_json_str: str) -> ProvisioningPayload:
         data = json.loads(qr_json_str)
         if data.get("type") != "MEDIBOT_PROVISION_V1":
@@ -159,16 +181,7 @@ class CompanionMemoryManager:
             if not self.verify_family_pin(auth_pin):
                 return False
 
-            for key in (
-                "user_name",
-                "age",
-                "takes_blood_thinners",
-                "known_conditions",
-                "allergies",
-                "first_aid_kit_location",
-                "primary_family_contact",
-                "daily_digest_note",
-            ):
+            for key in self._PROFILE_SYNC_KEYS:
                 if key in new_profile_payload:
                     self.core_profile[key] = new_profile_payload[key]
 
@@ -181,6 +194,37 @@ class CompanionMemoryManager:
             if not self.verify_family_pin(auth_pin):
                 return False
             self.med_schedules = list(schedules_list)
+            _atomic_write_json(self.med_schedule_path, {"schedules": self.med_schedules})
+            self.needs_kv_cache_rewarm = True
+            return True
+
+    def apply_trusted_remote_profile(self, new_profile_payload: Dict[str, Any]) -> bool:
+        """
+        Applies a Firestore-authenticated profile update (no plaintext PIN in doc).
+        Returns True and marks KV-cache dirty ONLY if at least one field actually changed.
+        """
+        with self._lock:
+            changed = False
+            for key in self._PROFILE_SYNC_KEYS:
+                if key in new_profile_payload and self.core_profile.get(key) != new_profile_payload[key]:
+                    self.core_profile[key] = new_profile_payload[key]
+                    changed = True
+            if not changed:
+                return False
+            self._save_core_profile()
+            self.needs_kv_cache_rewarm = True
+            return True
+
+    def apply_trusted_remote_medications(self, schedules_list: List[Dict[str, Any]]) -> bool:
+        """
+        Applies a Firestore-authenticated schedule update.
+        Returns True and marks KV-cache dirty ONLY if schedules changed.
+        """
+        with self._lock:
+            incoming = list(schedules_list)
+            if incoming == self.med_schedules:
+                return False
+            self.med_schedules = incoming
             _atomic_write_json(self.med_schedule_path, {"schedules": self.med_schedules})
             self.needs_kv_cache_rewarm = True
             return True

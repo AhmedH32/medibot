@@ -14,6 +14,7 @@ Event-Driven Instance-Segmentation Privacy Masker (`shading_full` + P1 Occlusion
 from dataclasses import dataclass
 import logging
 import os
+import threading
 import time
 import urllib.request
 from typing import Dict, List, Optional, Tuple
@@ -89,68 +90,92 @@ class PrivacyMaskResult:
     edge_mask_ms: float = 0.0
 
 
+_MODEL_LOAD_LOCK = threading.RLock()
 _SHARED_SEG_MODEL = None
+_SHARED_SEG_MODELS: Dict[str, object] = {}
 _SHARED_YUNET_PATH: Optional[str] = None
-_SHARED_YUNET_DETECTORS: Dict[float, object] = {}
+_SHARED_YUNET_DETECTORS: Dict[Tuple[float, str], object] = {}
 
 
-def _get_yolo_seg_model():
+def _get_yolo_seg_model(model_path: Optional[str] = None):
     global _SHARED_SEG_MODEL
-    if _SHARED_SEG_MODEL is None:
-        from ultralytics import YOLO
+    with _MODEL_LOAD_LOCK:
+        if model_path is None:
+            if _SHARED_SEG_MODEL is None:
+                from ultralytics import YOLO
 
-        local_weights = os.path.join(DATA_DIR, SEG_MODEL_FILENAME)
-        _SHARED_SEG_MODEL = YOLO(local_weights if os.path.exists(local_weights) else SEG_MODEL_FILENAME)
-    return _SHARED_SEG_MODEL
+                local_weights = os.path.join(DATA_DIR, SEG_MODEL_FILENAME)
+                _SHARED_SEG_MODEL = YOLO(
+                    local_weights if os.path.exists(local_weights) else SEG_MODEL_FILENAME
+                )
+            return _SHARED_SEG_MODEL
+
+        resolved = os.path.abspath(model_path)
+        if resolved not in _SHARED_SEG_MODELS:
+            from ultralytics import YOLO
+
+            if os.path.exists(resolved):
+                target = resolved
+            else:
+                data_candidate = os.path.join(DATA_DIR, os.path.basename(model_path))
+                target = data_candidate if os.path.exists(data_candidate) else model_path
+            _SHARED_SEG_MODELS[resolved] = YOLO(target)
+        return _SHARED_SEG_MODELS[resolved]
 
 
-def _ensure_yunet_onnx() -> Optional[str]:
+def _ensure_yunet_onnx(custom_path: Optional[str] = None) -> Optional[str]:
     global _SHARED_YUNET_PATH
-    if _SHARED_YUNET_PATH and os.path.exists(_SHARED_YUNET_PATH):
-        return _SHARED_YUNET_PATH
+    with _MODEL_LOAD_LOCK:
+        if custom_path and os.path.exists(custom_path):
+            return custom_path
+        if _SHARED_YUNET_PATH and os.path.exists(_SHARED_YUNET_PATH):
+            return _SHARED_YUNET_PATH
 
-    os.makedirs(DATA_DIR, exist_ok=True)
-    target_path = os.path.join(DATA_DIR, "face_detection_yunet_2023mar.onnx")
-    if not os.path.exists(target_path):
-        try:
-            req = urllib.request.Request(YUNET_MODEL_URL, headers={"User-Agent": "MediBot/1.0"})
-            with urllib.request.urlopen(req, timeout=8.0) as resp, open(target_path, "wb") as out_f:
-                out_f.write(resp.read())
-            logger.info("Downloaded YuNet face detector ONNX to %s", target_path)
-        except Exception as e:
-            logger.warning(
-                "YuNet ONNX missing/download failed (%s); P1 face pass disabled until %s is present.",
-                e,
-                target_path,
-            )
-            return None
+        target_path = custom_path or os.path.join(DATA_DIR, "face_detection_yunet_2023mar.onnx")
+        os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
+        if not os.path.exists(target_path):
+            try:
+                req = urllib.request.Request(YUNET_MODEL_URL, headers={"User-Agent": "MediBot/1.0"})
+                with urllib.request.urlopen(req, timeout=8.0) as resp, open(target_path, "wb") as out_f:
+                    out_f.write(resp.read())
+                logger.info("Downloaded YuNet face detector ONNX to %s", target_path)
+            except Exception as e:
+                logger.warning(
+                    "YuNet ONNX missing/download failed (%s); P1 face pass disabled until %s is present.",
+                    e,
+                    target_path,
+                )
+                return None
 
-    _SHARED_YUNET_PATH = target_path
-    return target_path
+        if custom_path is None:
+            _SHARED_YUNET_PATH = target_path
+        return target_path
 
 
-def _get_yunet_detector(score_threshold: float):
+def _get_yunet_detector(score_threshold: float, yunet_model_path: Optional[str] = None):
     if not hasattr(cv2, "FaceDetectorYN"):
         logger.warning("cv2.FaceDetectorYN unavailable in this OpenCV build; face pass skipped.")
         return None
 
-    cached = _SHARED_YUNET_DETECTORS.get(score_threshold)
-    if cached is not None:
-        return cached
+    with _MODEL_LOAD_LOCK:
+        yunet_path = _ensure_yunet_onnx(yunet_model_path)
+        if yunet_path is None:
+            return None
 
-    yunet_path = _ensure_yunet_onnx()
-    if yunet_path is None:
-        return None
+        cache_key = (float(score_threshold), os.path.abspath(yunet_path))
+        cached = _SHARED_YUNET_DETECTORS.get(cache_key)
+        if cached is not None:
+            return cached
 
-    try:
-        detector = cv2.FaceDetectorYN.create(
-            yunet_path, "", (320, 320), score_threshold, 0.3, 50
-        )
-        _SHARED_YUNET_DETECTORS[score_threshold] = detector
-        return detector
-    except Exception as e:
-        logger.warning("Failed to initialize YuNet FaceDetectorYN (%s).", e)
-        return None
+        try:
+            detector = cv2.FaceDetectorYN.create(
+                yunet_path, "", (320, 320), score_threshold, 0.3, 50
+            )
+            _SHARED_YUNET_DETECTORS[cache_key] = detector
+            return detector
+        except Exception as e:
+            logger.warning("Failed to initialize YuNet FaceDetectorYN (%s).", e)
+            return None
 
 
 class SegmentationPrivacyMasker:
@@ -169,6 +194,8 @@ class SegmentationPrivacyMasker:
         nms_free: bool = False,
         enable_yolo_seg: bool = True,
         enable_face_detector: bool = True,
+        seg_model_path: Optional[str] = None,
+        yunet_model_path: Optional[str] = None,
     ):
         self.max_output_side_px = max_output_side_px
         self.normal_seg_conf = normal_seg_conf
@@ -178,6 +205,8 @@ class SegmentationPrivacyMasker:
         self.nms_free = nms_free
         self.enable_yolo_seg = enable_yolo_seg
         self.enable_face_detector = enable_face_detector
+        self.seg_model_path = seg_model_path
+        self.yunet_model_path = yunet_model_path
 
     def _resize_to_target(self, frame_bgr: np.ndarray) -> Tuple[np.ndarray, float, float]:
         orig_h, orig_w = frame_bgr.shape[:2]
@@ -205,7 +234,7 @@ class SegmentationPrivacyMasker:
             return mask, 0
 
         try:
-            model = _get_yolo_seg_model()
+            model = _get_yolo_seg_model(self.seg_model_path)
             predict_kwargs = {
                 "imgsz": 640,
                 "conf": conf_threshold,
@@ -249,7 +278,7 @@ class SegmentationPrivacyMasker:
         if not self.enable_face_detector:
             return []
 
-        detector = _get_yunet_detector(self.yunet_score_threshold)
+        detector = _get_yunet_detector(self.yunet_score_threshold, self.yunet_model_path)
         if detector is None:
             return []
 

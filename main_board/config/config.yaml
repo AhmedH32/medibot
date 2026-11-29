@@ -108,3 +108,18 @@ slos:
   fcm_heartbeat_sec: 300
   target_follow_dist_m: 1.5
   sonar_stop_cm: 20
+  motion_cmd_timeout_s: 1.0
+
+door_portal:
+  frame_tag_id: 0
+  leaf_tag_id: 1
+  grace_period_s: 600.0             # Wait 10 min behind closed door before first check
+  recheck_interval_s: 300.0         # Wait 5 min after CONFIRMED_OK before re-checking
+  vocal_reply_timeout_s: 8.0
+
+firebase:
+  robot_id: "medibot_alex_01"
+  credentials_path: ""              # Empty -> deterministic Local Mirror mode
+  local_mirror_dir: "data/firebase_local_mirror"
+  provisioning_state_path: "data/provisioning.json"
+  sync_poll_interval_s: 30.0

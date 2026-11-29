@@ -79,20 +79,24 @@ class IncidentFrameAssembler:
     ):
         self.window_s = window_s
         self.max_burst_frames = max_burst_frames
+        self._lock = threading.Lock()
         self._skel_history: Deque[PersonSkeleton] = deque(maxlen=max_history)
         self.masker = privacy_masker or SegmentationPrivacyMasker()
 
     def record_skeleton(self, skeleton: Optional[PersonSkeleton]) -> None:
         if skeleton is not None and skeleton.bbox.conf >= 0.20:
-            self._skel_history.append(skeleton)
+            with self._lock:
+                self._skel_history.append(skeleton)
 
     def _build_temporal_union_skeleton(
         self, frame_ts: float, latest_skeleton: PersonSkeleton
     ) -> PersonSkeleton:
-        if not self._skel_history:
+        with self._lock:
+            history = list(self._skel_history)
+        if not history:
             return latest_skeleton
 
-        nearest = min(self._skel_history, key=lambda s: abs(s.timestamp - frame_ts))
+        nearest = min(history, key=lambda s: abs(s.timestamp - frame_ts))
         union_box = DetectionBox(
             x1=min(nearest.bbox.x1, latest_skeleton.bbox.x1),
             y1=min(nearest.bbox.y1, latest_skeleton.bbox.y1),
@@ -164,6 +168,8 @@ class ModalFallVerifier:
         http_post_fn: Optional[Callable[..., Any]] = None,
         privacy_masker: Optional[SegmentationPrivacyMasker] = None,
         preempt_voice_fn: Optional[Callable[[], None]] = None,
+        modal_model: str = "Qwen/Qwen3.6-35B-A3B-FP8",
+        local_failover_model: str = "gemma-4-E2B-it-qat-Q4",
     ):
         self.modal_endpoint_url = modal_endpoint_url.rstrip("/")
         self.modal_health_url = self._derive_health_url(self.modal_endpoint_url)
@@ -177,6 +183,8 @@ class ModalFallVerifier:
         self.max_upload_side_px = max_upload_side_px
         self.jpeg_quality = jpeg_quality
         self._preempt_voice_fn = preempt_voice_fn
+        self.modal_model = modal_model
+        self.local_failover_model = local_failover_model
 
         self._session: Optional[requests.Session] = None if http_post_fn is not None else requests.Session()
         self._http_post = http_post_fn or self._session.post
@@ -290,7 +298,7 @@ class ModalFallVerifier:
             quality=self.jpeg_quality,
         )
         payload = {
-            "model": "Qwen/Qwen3.6-35B-A3B-FP8",
+            "model": self.modal_model,
             "dispatch_mode": self.dispatch_mode,
             "hedge_delay_s": self.hedge_delay_s,
             "system_prompt": self._system_prompt,
@@ -368,7 +376,7 @@ class ModalFallVerifier:
             latest_masked_frame, resize_hw=(384, 384), max_side=None, quality=85
         )
         local_payload = {
-            "model": "gemma-4-E2B-it-qat-Q4",
+            "model": self.local_failover_model,
             "temperature": 0.0,
             "max_tokens": 128,
             "cache_prompt": False,
