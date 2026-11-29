@@ -742,7 +742,10 @@ class MasterFSMArbiter:
                 return
 
             if result.verdict == Stage2Verdict.SAFE:
-                if self._verify_trigger_center is not None:
+                if (
+                    self._verify_trigger_center is not None
+                    and str(result.scene_class).upper() == "SUPPORTED_BY_FURNITURE"
+                ):
                     cx, cy = self._verify_trigger_center
                     self.fall_detector.latch_safe_resting_zone(cx, cy, self._verify_trigger_odom)
                 if self.voice_loop is not None:

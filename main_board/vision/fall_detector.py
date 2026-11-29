@@ -119,7 +119,7 @@ class OmniFallDetector:
             self._safe_zone_odom = None
             return False
 
-        d_cx = -math.radians(d_theta_deg) / self.camera_hfov_rad
+        d_cx = math.radians(d_theta_deg) / self.camera_hfov_rad
         panned_sx = sx + d_cx
 
         if abs(cx - panned_sx) > 0.14:
