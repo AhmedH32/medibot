@@ -114,7 +114,7 @@ Written by the family mobile application; polled and synced by the Pi 5 state en
 ---
 
 ## 6. Stage-2 Cloud Vision Privacy Architecture & Documented Residual Risk (DPIA)
-While Firebase/FCM receives strictly structured JSON telemetry and text summaries (zero images), Stage-2 cloud fall arbitration transmits event-triggered `<= 512px` frames to stateless Modal GPU workers (`Qwen3-VL-30B-A3B-Instruct-AWQ`) under a layered defense-in-depth privacy model:
+While Firebase/FCM receives strictly structured JSON telemetry and text summaries (zero images), Stage-2 cloud fall arbitration transmits event-triggered `<= 512px` frames to stateless Modal GPU workers (`Qwen/Qwen3.6-35B-A3B-FP8`) under a layered defense-in-depth privacy model:
 
 1. **Default Pipeline (Stage-1 Detected Person):** Before leaving the Raspberry Pi 5, on-demand instance segmentation (`YOLO26n-seg`, COCO class 0, dilated mask) repaints all human pixels as an opaque solid slate-blue silhouette (with optional pose-skeleton overlay) while preserving surrounding furniture and floor planes in natural RGB—stripping facial identity, skin, and clothing PII while maximizing sofa-vs.-floor classification accuracy.
 2. **P1 Occlusion Fail-Safe (`UNACCOUNTED` Panorama Scan):** When the elder vanishes behind furniture (`Stage-1` pose returns 0 detections) and fails an audio safety check, the Pi 5 executes an aggressive masking pass combining low-confidence instance segmentation (`conf=0.08`) with 4-orientation `YuNet` face detection (`0° / 90° / 180° / 270°`) to redact sideways or partially visible heads before transmission.

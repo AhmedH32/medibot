@@ -43,11 +43,13 @@ class UARTDaemon:
         baudrate: int = 115200,
         tx_hz: int = 50,
         sonar_stop_cm: int = 20,
+        motion_cmd_timeout_s: Optional[float] = None,
     ):
         self.link = SerialLink(port_url=port_url, baudrate=baudrate, timeout_s=0.0)
         self.parser = TelemetryStreamParser()
         self.tx_period_s = 1.0 / float(tx_hz)
         self.sonar_stop_cm = sonar_stop_cm
+        self.motion_cmd_timeout_s = motion_cmd_timeout_s
 
         self._lock = threading.Lock()
         self._running = False
@@ -55,6 +57,7 @@ class UARTDaemon:
 
         # Command state (protected by _lock)
         self._target_cmd = CommandPacket(vx=0, wz=0, flags=FLAG_MOTOR_ENABLE)
+        self._last_cmd_timestamp: float = time.perf_counter()
 
         # Telemetry & Odometry state (protected by _lock)
         self._latest_telemetry: Optional[TelemetryPacket] = None
@@ -98,6 +101,7 @@ class UARTDaemon:
         """Thread-safe update of desired robot velocity and state flags."""
         with self._lock:
             self._target_cmd = CommandPacket(vx=vx, wz=wz, flags=flags)
+            self._last_cmd_timestamp = time.perf_counter()
 
     def trigger_emergency_fall_lock(self) -> None:
         """Immediately engages Bit 1 (0x02) hard motor lock for fall emergencies."""
@@ -146,6 +150,14 @@ class UARTDaemon:
 
                 # Highest Priority: Emergency Fall Hard Lock outranks stall/sonar reflexes
                 if eff_flags & FLAG_EMERGENCY_FALL:
+                    eff_vx = 0
+                    eff_wz = 0
+
+                # Host Stale-Command Dead-Man Guard (zeroes motion if FSM/vision thread hangs)
+                elif (
+                    self.motion_cmd_timeout_s is not None
+                    and (now - self._last_cmd_timestamp) > self.motion_cmd_timeout_s
+                ):
                     eff_vx = 0
                     eff_wz = 0
 
