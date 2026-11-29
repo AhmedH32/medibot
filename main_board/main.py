@@ -6,7 +6,7 @@ Consolidates:
   - 30 FPS Ring-Buffered Camera + YOLO26n-pose + Retroactive Replay
   - Single-Owner Microphone VAD Arbiter + VoiceCompanionLoop (Gemma 4 E2B + Clinical RAG)
   - Stage-2 Privacy-Masked Cloud Fall Verifier (Modal Qwen3.6 + Offline Gemma 4 Failover)
-  - Non-Blocking Firebase Firestore/FCM Bridge + Periodic Profile/Schedule Sync
+  - Non-Blocking Firebase Firestore/FCM Bridge + Profile/Schedule Sync + Remote Reset Poller
   - MasterFSMArbiter + Optional Raspberry Pi 5 Per-Thread Core Pinning
 """
 
@@ -39,7 +39,7 @@ from ai.memory_manager import CompanionMemoryManager
 from ai.voice_loop import VoiceCompanionLoop
 from cloud.fcm_bridge import FirebaseFCMBridge
 from cloud.modal_verifier import ModalFallVerifier
-from core.fsm_arbiter import FSMConfig, MasterFSMArbiter
+from core.fsm_arbiter import FSMConfig, MasterFSMArbiter, RobotMode
 from core.uart_daemon import UARTDaemon
 from hal.audio import (
     AudioHalfDuplexController,
@@ -140,13 +140,12 @@ class YOLOPoseEstimator:
         if r0.keypoints is None or r0.boxes is None or len(r0.boxes) == 0:
             return None
 
-        # Select primary person (highest-confidence detection)
         confs = r0.boxes.conf.cpu().numpy()
         best_idx = int(np.argmax(confs))
         xyxy = r0.boxes.xyxy.cpu().numpy()[best_idx]
         box_conf = float(confs[best_idx])
 
-        kps_data = r0.keypoints.data.cpu().numpy()[best_idx]  # shape (17, 3): x_px, y_px, conf
+        kps_data = r0.keypoints.data.cpu().numpy()[best_idx]
         if kps_data.shape[0] < 17:
             return None
 
@@ -236,7 +235,6 @@ class MicArbiter:
                     pass
                 continue
 
-            # Normal conversational turn
             try:
                 res = self.voice_loop.handle_audio_utterance(pcm, sample_rate=self.mic.sample_rate)
                 if res is not None and not res.preempted and res.severity == "INFO":
@@ -307,11 +305,22 @@ class MediBotRuntime:
             idle_flush_threshold_s=float(ai_cfg.get("idle_flush_threshold_s", 30.0)),
         )
 
-        # 3. Firebase Firestore/FCM Bridge (Local Mirror mode when credentials_path is empty)
+        # 3. Firebase Firestore/FCM Bridge (auto-uses data/firebase_service_account.json if present)
         robot_id = self.memory.core_profile.get("robot_id") or self.fb_cfg.get("robot_id")
+        cred_cfg = str(self.fb_cfg.get("credentials_path", "") or "").strip()
+        default_cred = MAIN_BOARD_DIR / "data" / "firebase_service_account.json"
+        if args.offline_firebase:
+            resolved_creds = ""
+        elif cred_cfg:
+            resolved_creds = _resolve_path(cred_cfg)
+        elif default_cred.is_file():
+            resolved_creds = str(default_cred)
+        else:
+            resolved_creds = ""
+
         self.fcm = FirebaseFCMBridge(
             robot_id=str(robot_id) if robot_id else None,
-            credentials_path=_resolve_path(self.fb_cfg.get("credentials_path", "")),
+            credentials_path=resolved_creds,
             local_mirror_dir=_resolve_path(self.fb_cfg.get("local_mirror_dir", "data/firebase_local_mirror")),
         )
 
@@ -477,7 +486,12 @@ class MediBotRuntime:
         self._housekeeping_thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        logger.info("Starting MediBot runtime (profile=%s, mode=%s)...", self.profile_name, self.fsm.mode.value)
+        logger.info(
+            "Starting MediBot runtime (profile=%s, mode=%s, firebase_live=%s)...",
+            self.profile_name,
+            self.fsm.mode.value,
+            self.fcm.is_live,
+        )
         self.fcm.start()
         self.uart.start()
         if self.camera is not None:
@@ -519,7 +533,6 @@ class MediBotRuntime:
                 if frame_bgr is not None and self.pose_estimator is not None:
                     skeleton = self.pose_estimator.infer(frame_bgr, timestamp=frame_ts)
 
-                # Retroactive ring-buffer pose replay on sudden disappearance
                 if was_visible and skeleton is None and self.pose_estimator is not None:
                     buffered = self.camera.get_frames_since(last_visible_frame_ts, max_samples=5)
                     replay_skeletons = []
@@ -550,6 +563,15 @@ class MediBotRuntime:
         while not self.stop_event.is_set():
             now = time.monotonic()
             try:
+                # 1. Poll caregiver remote unlock commands (fast 1.5s cadence during emergencies)
+                cmd_doc = self.fcm.fetch_pending_reset_command()
+                if cmd_doc is not None:
+                    req_id = str(cmd_doc.get("request_id", "")).strip()
+                    outcome = self.fsm.handle_remote_reset_command(cmd_doc)
+                    if req_id and outcome in ("ACKNOWLEDGED", "REJECTED"):
+                        self.fcm.acknowledge_reset_command(req_id, outcome)
+
+                # 2. Periodic remote profile & medication schedule sync
                 if (now - last_sync_mono) >= sync_interval:
                     last_sync_mono = now
                     prof_doc, sched_list = self.fcm.fetch_remote_profile_and_schedules()
@@ -563,7 +585,11 @@ class MediBotRuntime:
             except Exception as exc:
                 logger.debug("Housekeeping tick warning: %s", exc)
 
-            self.stop_event.wait(5.0)
+            in_alert_hold = self.fsm.mode in (
+                RobotMode.EMERGENCY_FALL_LOCK,
+                RobotMode.CRITICAL_MEDICAL_HOLD,
+            )
+            self.stop_event.wait(1.5 if in_alert_hold else 5.0)
 
     def stop(self) -> None:
         logger.info("Shutting down MediBot runtime...")
@@ -592,6 +618,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--mock-pico", action="store_true", help="Start in-process MockPicoServer")
     parser.add_argument("--no-camera", action="store_true", help="Run headless without opening webcam")
     parser.add_argument("--no-audio", action="store_true", help="Run headless without opening microphone")
+    parser.add_argument("--offline-firebase", action="store_true", help="Force Local Mirror mode even if credentials exist")
     parser.add_argument("--force-provisioning", action="store_true", help="Boot directly into QR PROVISIONING")
     parser.add_argument("--smoke-seconds", type=float, default=None, help="Auto-exit cleanly after N seconds")
     parser.add_argument("--log-level", default="INFO")

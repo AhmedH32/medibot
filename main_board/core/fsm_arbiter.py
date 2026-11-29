@@ -18,7 +18,8 @@ Key Safety Invariants:
      any cloud VLM scan (DPIA Section 6 invariant).
   6. Stage-2 SAFE and standing recovery clear any emergency voice preemption triggered
      by offline VLM failover so the mic is never left permanently deaf.
-  7. EMERGENCY_FALL_LOCK is latched and clears ONLY via authenticated caregiver PIN.
+  7. EMERGENCY_FALL_LOCK is latched and clears ONLY via authenticated caregiver PIN
+     (local plaintext PIN or remote SHA-256 pair_pin_hash command from companion app).
 """
 
 from __future__ import annotations
@@ -198,6 +199,7 @@ class MasterFSMArbiter:
         self._verify_trigger_odom: Tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._upright_since_ts: Optional[float] = None
         self._emergency_reason: str = ""
+        self._handled_reset_ids: Set[str] = set()
 
         # P1 vocal triage check
         self._vocal_triage_in_flight: bool = False
@@ -237,8 +239,6 @@ class MasterFSMArbiter:
         """
         Called by VoiceCompanionLoop when a voice turn begins.
         Returns True if ACTIVE_DIALOGUE was entered, False if blocked by higher-priority state.
-        Note: CRITICAL_MEDICAL_HOLD explicitly allows follow-up voice turns so the elder
-        remains supported while waiting for help.
         """
         with self._lock:
             if self._mode in (
@@ -302,8 +302,12 @@ class MasterFSMArbiter:
             category = "CONVERSATION_TURN"
             title = "Routine Voice Check-In"
 
-        spoken_preview = triage.spoken_text or "(streaming)"
-        summary = f'Elder said: "{transcript}". Response: {spoken_preview}'
+        spoken_preview = (triage.spoken_text or "").strip()
+        if spoken_preview:
+            summary = f'Elder said: "{transcript}". MediBot responded: {spoken_preview}'
+        else:
+            summary = f'Elder said: "{transcript}". MediBot is providing voice guidance now.'
+
         tel = self._safe_get_telemetry()
         meta: Dict[str, Any] = {
             "raw_tag": triage.raw_tag,
@@ -333,17 +337,13 @@ class MasterFSMArbiter:
                     self._apply_mode_motor_policy(0, 0)
 
     # ------------------------------------------------------------------
-    # Authenticated Caregiver Resets
+    # Authenticated Caregiver Resets (Local PIN & Remote Companion App)
     # ------------------------------------------------------------------
 
-    def reset_emergency_lock(self, auth_pin: str) -> bool:
-        """Clears latched EMERGENCY_FALL_LOCK only with valid 6-digit family PIN."""
-        if not self.memory.verify_family_pin(auth_pin):
-            logger.warning("Rejected EMERGENCY_FALL_LOCK reset: invalid PIN.")
-            return False
+    def _perform_emergency_lock_reset(self, source: str = "caregiver") -> None:
         with self._lock:
             if self._mode != RobotMode.EMERGENCY_FALL_LOCK:
-                return True
+                return
             self._emergency_reason = ""
             self._verify_in_flight = False
             self._verify_recovered = False
@@ -357,24 +357,70 @@ class MasterFSMArbiter:
                 severity="INFO",
                 category="EMERGENCY_CLEARED",
                 title="Emergency Fall Lock Cleared",
-                summary="Caregiver verified safety and reset MediBot from Emergency Fall Lock.",
+                summary="Caregiver verified safety and cleared the emergency lock.",
                 rescindable=False,
-                metadata={"battery_pct": self._battery_pct()},
+                metadata={"source": source, "battery_pct": self._battery_pct()},
             )
-            return True
 
-    def clear_critical_medical_hold(self, auth_pin: str) -> bool:
-        """Clears stationary CRITICAL_MEDICAL_HOLD after caregiver acknowledgement."""
-        if not self.memory.verify_family_pin(auth_pin):
-            logger.warning("Rejected CRITICAL_MEDICAL_HOLD reset: invalid PIN.")
-            return False
+    def _perform_critical_hold_clear(self) -> None:
         with self._lock:
             self._pending_critical_medical_hold = False
             if self._mode == RobotMode.CRITICAL_MEDICAL_HOLD:
                 target = RobotMode.SAFE_FOLLOWING if self._user_visible else RobotMode.IDLE_STANDBY
                 self._transition_to(target, now_mono=self._clock())
                 self._apply_mode_motor_policy(0, 0)
-            return True
+
+    def reset_emergency_lock(self, auth_pin: str) -> bool:
+        """Clears latched EMERGENCY_FALL_LOCK only with valid 6-digit family PIN."""
+        if not self.memory.verify_family_pin(auth_pin):
+            logger.warning("Rejected EMERGENCY_FALL_LOCK reset: invalid PIN.")
+            return False
+        self._perform_emergency_lock_reset(source="local_pin")
+        return True
+
+    def clear_critical_medical_hold(self, auth_pin: str) -> bool:
+        """Clears stationary CRITICAL_MEDICAL_HOLD after caregiver acknowledgement."""
+        if not self.memory.verify_family_pin(auth_pin):
+            logger.warning("Rejected CRITICAL_MEDICAL_HOLD reset: invalid PIN.")
+            return False
+        self._perform_critical_hold_clear()
+        return True
+
+    def handle_remote_reset_command(self, cmd_doc: Dict[str, Any]) -> str:
+        """
+        Processes a Firestore robots/{robot_id}/commands/reset document authenticated
+        by SHA-256 pair_pin_hash (zero plaintext PIN in Firestore).
+        Returns 'ACKNOWLEDGED', 'REJECTED', or 'IGNORED'.
+        """
+        req_id = str(cmd_doc.get("request_id", "")).strip()
+        status = str(cmd_doc.get("status", "")).upper()
+        command = str(cmd_doc.get("command", "")).upper()
+        pin_hash = str(cmd_doc.get("pair_pin_hash", "")).strip()
+
+        with self._lock:
+            if not req_id or status != "PENDING" or req_id in self._handled_reset_ids:
+                return "IGNORED"
+
+            if len(self._handled_reset_ids) > 256:
+                self._handled_reset_ids.clear()
+            self._handled_reset_ids.add(req_id)
+
+            if not self.memory.verify_family_pin_hash(pin_hash):
+                logger.warning("Rejected remote reset '%s' (%s): invalid pair_pin_hash.", req_id, command)
+                return "REJECTED"
+
+            if command == "RESET_EMERGENCY_FALL_LOCK":
+                self._perform_emergency_lock_reset(source="remote_companion_app")
+                self._speak_async("Emergency lock has been cleared by your family.")
+                return "ACKNOWLEDGED"
+
+            if command == "CLEAR_CRITICAL_MEDICAL_HOLD":
+                self._perform_critical_hold_clear()
+                self._speak_async("Your family has acknowledged the alert. I am resuming standby.")
+                return "ACKNOWLEDGED"
+
+            logger.warning("Rejected unknown remote reset command '%s' (%s).", command, req_id)
+            return "REJECTED"
 
     # ------------------------------------------------------------------
     # Main Per-Frame Vision & Orchestration Step
@@ -569,7 +615,7 @@ class MasterFSMArbiter:
             severity="INFO",
             category="PROVISIONING_COMPLETE",
             title="MediBot Paired and Online",
-            summary=f"MediBot ({payload.robot_id}) connected to Wi-Fi '{payload.ssid}' and is ready.",
+            summary=f"MediBot connected to Wi-Fi '{payload.ssid}' and is ready to monitor.",
             rescindable=False,
             metadata={"robot_id": payload.robot_id, "battery_pct": self._battery_pct()},
         )
@@ -681,9 +727,8 @@ class MasterFSMArbiter:
                         category="RECOVERED_FALL_DETECTED",
                         title="Possible Fall Detected (Elder Stood Back Up)",
                         summary=(
-                            f"Stage-2 verification confirmed a fall ({result.scene_class}, "
-                            f"conf={result.confidence:.2f}), but the elder stood back up unassisted. "
-                            "Please check in soon."
+                            "MediBot detected a possible fall, and your loved one appears "
+                            "to have stood back up unassisted. Please check in soon."
                         ),
                         rescindable=False,
                         metadata={
@@ -711,13 +756,14 @@ class MasterFSMArbiter:
                 reason=f"Stage-2 {result.scene_class} ({result.served_by})",
                 title="Emergency Fall Confirmed",
                 summary=(
-                    f"MediBot confirmed a fall ({result.scene_class}, confidence {result.confidence:.0%}). "
-                    f"Motors are locked and assistance is needed immediately. ({trigger_reason})"
+                    "MediBot detected a fall and locked its wheels for safety. "
+                    "Please check on your loved one immediately."
                 ),
                 metadata={
                     "scene_class": result.scene_class,
                     "confidence": round(float(result.confidence), 3),
                     "served_by": result.served_by,
+                    "trigger_reason": trigger_reason,
                     "used_offline_failover": bool(result.used_offline_failover),
                     "battery_pct": self._battery_pct(),
                 },
@@ -786,8 +832,8 @@ class MasterFSMArbiter:
             if state == DoorTriageState.DISTRESS_DETECTED:
                 self._engage_emergency_fall_lock(
                     reason="P1_OCCLUSION_VOCAL_DISTRESS",
-                    title="Emergency: Elder Distress After Sudden Disappearance",
-                    summary="Elder disappeared from view and reported distress during vocal safety check.",
+                    title="Emergency: Elder Distress Reported",
+                    summary="Your loved one moved out of view and asked for help during a voice safety check.",
                     metadata={"triage_state": state.value, "battery_pct": self._battery_pct()},
                     now_mono=now_mono,
                 )
@@ -852,7 +898,7 @@ class MasterFSMArbiter:
                 self._engage_emergency_fall_lock(
                     reason="CLOSED_DOOR_DISTRESS",
                     title="Emergency: Distress Behind Closed Door",
-                    summary="Elder expressed distress or cried for help behind a closed bathroom/bedroom door.",
+                    summary="Your loved one called for help behind a closed door. Please check immediately.",
                     metadata={"triage_state": state.value, "battery_pct": self._battery_pct()},
                     now_mono=now_mono,
                 )
@@ -862,7 +908,7 @@ class MasterFSMArbiter:
                 severity="ADVISORY",
                 category="CLOSED_DOOR_UNACCOUNTED",
                 title="No Response Behind Closed Door",
-                summary="Elder has been behind a closed door past the safety threshold and did not answer a voice check.",
+                summary="Your loved one has been behind a closed door for an extended time and did not answer a voice check.",
                 rescindable=True,
                 metadata={"triage_state": state.value, "battery_pct": self._battery_pct()},
             )
@@ -879,8 +925,8 @@ class MasterFSMArbiter:
         self.fcm.enqueue_event(
             severity="INFO",
             category="CLOSED_DOOR_RESCIND",
-            title="All Clear: Elder Returned Safely",
-            summary="Elder emerged safely from behind the closed door; previous advisory automatically rescinded.",
+            title="All Clear: Returned Safely",
+            summary="Your loved one came out safely. The earlier closed-door advisory has been cleared.",
             rescindable=False,
             metadata={"rescinded_event_id": orig_id, "battery_pct": self._battery_pct()},
         )
@@ -973,7 +1019,7 @@ class MasterFSMArbiter:
                 severity="INFO",
                 category="MEDICATION_VERIFIED",
                 title=f"Medication Verified: {sched.get('medication_name', 'Medication')}",
-                summary=f"Observed elder taking scheduled medication '{sched.get('medication_name', '')}' on time.",
+                summary=f"Confirmed scheduled medication '{sched.get('medication_name', '')}' was taken on time.",
                 rescindable=False,
                 metadata={
                     "schedule_id": str(sched.get("schedule_id", "")),
@@ -1000,8 +1046,8 @@ class MasterFSMArbiter:
                 category="MEDICATION_MISSED",
                 title=f"Medication Missed: {sched.get('medication_name', 'Medication')}",
                 summary=(
-                    f"Scheduled medication '{sched.get('medication_name', '')}' was not verified "
-                    f"within {int(timeout_s)} seconds."
+                    f"Scheduled medication '{sched.get('medication_name', '')}' was not confirmed "
+                    "within the reminder window."
                 ),
                 rescindable=False,
                 metadata={

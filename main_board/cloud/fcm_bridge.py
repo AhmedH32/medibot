@@ -8,6 +8,8 @@ Zero-Media Privacy Invariant:
 
 Dual Operating Mode:
   - Live Mode: Uses firebase_admin when credentials_path is valid and installed.
+    Pushes ADVISORY/CRITICAL alerts via send_each_for_multicast() to registered
+    caregiver device tokens under robots/{robot_id}/fcm_tokens/*.
   - Local Mirror Mode: Persists exact contract JSON documents under
     main_board/data/firebase_local_mirror/ for offline development & pytest.
 """
@@ -109,8 +111,8 @@ class CloudEvent:
 
 class FirebaseFCMBridge:
     """
-    Asynchronous Firestore + FCM bridge with bounded background queue
-    and deterministic Local Mirror fallback.
+    Asynchronous Firestore + FCM bridge with bounded background queue,
+    multicast caregiver push delivery, remote command polling, and Local Mirror fallback.
     """
 
     def __init__(
@@ -327,6 +329,87 @@ class FirebaseFCMBridge:
 
         return None, None
 
+    def fetch_pending_reset_command(self) -> Optional[Dict[str, Any]]:
+        """
+        Polls robots/{robot_id}/commands/reset and returns the document
+        ONLY if its status is 'PENDING'.
+        """
+        with self._lock:
+            rid = self.robot_id
+        if not rid:
+            return None
+
+        if self._firebase_live and self._firestore_client is not None:
+            try:
+                snap = (
+                    self._firestore_client.collection("robots")
+                    .document(rid)
+                    .collection("commands")
+                    .document("reset")
+                    .get()
+                )
+                if snap.exists:
+                    doc = snap.to_dict() or {}
+                    if str(doc.get("status", "")).upper() == "PENDING":
+                        return doc
+            except Exception as exc:
+                logger.warning("Failed to poll remote reset command: %s", exc)
+            return None
+
+        if self.local_mirror_dir is not None:
+            cmd_file = self.local_mirror_dir / rid / "commands" / "reset.json"
+            if cmd_file.is_file():
+                try:
+                    doc = json.loads(cmd_file.read_text(encoding="utf-8"))
+                    if isinstance(doc, dict) and str(doc.get("status", "")).upper() == "PENDING":
+                        return doc
+                except Exception as exc:
+                    logger.warning("Invalid mirrored reset.json: %s", exc)
+        return None
+
+    def acknowledge_reset_command(
+        self,
+        request_id: str,
+        status: str,
+        handled_epoch: Optional[float] = None,
+    ) -> None:
+        """Marks robots/{robot_id}/commands/reset as ACKNOWLEDGED or REJECTED."""
+        with self._lock:
+            rid = self.robot_id
+        if not rid:
+            return
+
+        ts = int(handled_epoch if handled_epoch is not None else time.time())
+        update_doc = {
+            "request_id": str(request_id),
+            "status": str(status).upper(),
+            "handled_epoch": ts,
+        }
+        _assert_zero_media_payload(update_doc)
+
+        if self._firebase_live and self._firestore_client is not None:
+            try:
+                (
+                    self._firestore_client.collection("robots")
+                    .document(rid)
+                    .collection("commands")
+                    .document("reset")
+                    .set(update_doc, merge=True)
+                )
+            except Exception as exc:
+                logger.warning("Failed to acknowledge remote reset command: %s", exc)
+
+        if self.local_mirror_dir is not None:
+            cmd_file = self.local_mirror_dir / rid / "commands" / "reset.json"
+            existing: Dict[str, Any] = {}
+            if cmd_file.is_file():
+                try:
+                    existing = json.loads(cmd_file.read_text(encoding="utf-8"))
+                except Exception:
+                    existing = {}
+            existing.update(update_doc)
+            _atomic_write_json(cmd_file, existing)
+
     def get_sent_heartbeats(self) -> List[Dict[str, Any]]:
         with self._lock:
             return list(self._sent_heartbeats)
@@ -374,6 +457,81 @@ class FirebaseFCMBridge:
             finally:
                 self._queue.task_done()
 
+    def _send_fcm_multicast(self, rid: str, payload: Dict[str, Any]) -> None:
+        if self._messaging_mod is None or self._firestore_client is None:
+            return
+        if payload.get("severity") not in ("ADVISORY", "CRITICAL"):
+            return
+
+        tokens_ref = (
+            self._firestore_client.collection("robots")
+            .document(rid)
+            .collection("fcm_tokens")
+        )
+        token_entries: List[Tuple[str, str]] = []
+        try:
+            for snap in tokens_ref.stream():
+                data = snap.to_dict() or {}
+                tok = str(data.get("fcm_token", "")).strip()
+                if tok:
+                    token_entries.append((snap.id, tok))
+        except Exception as exc:
+            logger.warning("Failed to list caregiver fcm_tokens: %s", exc)
+            return
+
+        if not token_entries:
+            logger.debug("No registered FCM device tokens for %s; Firestore event written only.", rid)
+            return
+
+        is_critical = payload["severity"] == "CRITICAL"
+        channel_id = "medibot_critical_v2" if is_critical else "default"
+        sound_name = "emergency_siren" if is_critical else "default"
+        msg = self._messaging_mod.MulticastMessage(
+            tokens=[tok for _, tok in token_entries],
+            notification=self._messaging_mod.Notification(
+                title=payload["title"],
+                body=payload["summary"],
+            ),
+            data={
+                "event_id": str(payload["event_id"]),
+                "severity": str(payload["severity"]),
+                "category": str(payload["category"]),
+                "rescindable": "true" if payload["rescindable"] else "false",
+                "robot_id": rid,
+            },
+            android=self._messaging_mod.AndroidConfig(
+                priority="high",
+                notification=self._messaging_mod.AndroidNotification(
+                    channel_id=channel_id,
+                    sound=sound_name,
+                    priority="max" if is_critical else "high",
+                    visibility="public" if is_critical else "private",
+                ),
+            ),
+        )
+
+        try:
+            batch_resp = self._messaging_mod.send_each_for_multicast(msg)
+            logger.info(
+                "FCM multicast (%s) -> success=%d failure=%d",
+                payload["severity"],
+                batch_resp.success_count,
+                batch_resp.failure_count,
+            )
+            if batch_resp.failure_count > 0:
+                for (doc_id, _), send_resp in zip(token_entries, batch_resp.responses):
+                    if send_resp.success:
+                        continue
+                    exc_str = str(send_resp.exception or "").lower()
+                    if "not-registered" in exc_str or "unregistered" in exc_str or "invalid" in exc_str:
+                        try:
+                            tokens_ref.document(doc_id).delete()
+                            logger.info("Pruned stale FCM token doc '%s'.", doc_id)
+                        except Exception:
+                            pass
+        except Exception as exc:
+            logger.warning("FCM multicast send failed: %s", exc)
+
     def _dispatch_one(self, kind: str, payload: Dict[str, Any]) -> None:
         _assert_zero_media_payload(payload)
         with self._lock:
@@ -402,19 +560,4 @@ class FirebaseFCMBridge:
             robot_ref.collection("status").document("robot_state").set(payload, merge=True)
         elif kind == "event":
             robot_ref.collection("events_log").document(payload["event_id"]).set(payload)
-            if self._messaging_mod is not None:
-                msg = self._messaging_mod.Message(
-                    notification=self._messaging_mod.Notification(
-                        title=payload["title"],
-                        body=payload["summary"],
-                    ),
-                    data={
-                        "event_id": str(payload["event_id"]),
-                        "severity": str(payload["severity"]),
-                        "category": str(payload["category"]),
-                        "rescindable": "true" if payload["rescindable"] else "false",
-                        "robot_id": rid,
-                    },
-                    topic=f"{self.fcm_topic_prefix}{rid}",
-                )
-                self._messaging_mod.send(msg)
+            self._send_fcm_multicast(rid, payload)

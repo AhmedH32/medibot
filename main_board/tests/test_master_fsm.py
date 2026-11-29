@@ -654,3 +654,74 @@ def test_uart_daemon_stale_motion_cmd_deadman_guard():
     finally:
         daemon.stop()
         server.stop()
+
+def test_remote_companion_reset_command_pin_hash_and_dedup(tmp_path):
+    mem = _make_memory(tmp_path)  # PIN = 739204
+    clock = FakeClock(1.0)
+    uart = FakeUART()
+    fcm = FirebaseFCMBridge(
+        robot_id="medibot_test_01",
+        local_mirror_dir=str(tmp_path / "mirror"),
+        enable_background_worker=False,
+    )
+    voice = FakeVoiceLoop()
+    modal = FakeModalVerifier(verdict=Stage2Verdict.FALL_CONFIRMED)
+    fsm = MasterFSMArbiter(
+        uart_daemon=uart,
+        fcm_bridge=fcm,
+        memory_manager=mem,
+        voice_loop=voice,
+        modal_verifier=modal,
+        camera_stream=object(),
+        clock_fn=clock.now_mono,
+        wall_dt_fn=clock.now_wall,
+        run_async_workers=False,
+    )
+
+    # Trigger EMERGENCY_FALL_LOCK
+    fsm.step_vision_frame(None, _make_upright_skeleton(1.0))
+    clock.set(1.4)
+    fsm.step_vision_frame(None, _make_fallen_skeleton(1.4))
+    assert fsm.mode == RobotMode.EMERGENCY_FALL_LOCK
+    assert voice.preempted is True
+
+    cmd_path = tmp_path / "mirror" / "medibot_test_01" / "commands" / "reset.json"
+    cmd_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Wrong pair_pin_hash -> REJECTED, robot remains locked
+    cmd_path.write_text(
+        json.dumps({
+            "request_id": "rst_bad_01",
+            "command": "RESET_EMERGENCY_FALL_LOCK",
+            "pair_pin_hash": CompanionMemoryManager.hash_pin("000000"),
+            "status": "PENDING",
+        }),
+        encoding="utf-8",
+    )
+    pending = fcm.fetch_pending_reset_command()
+    assert pending is not None and pending["request_id"] == "rst_bad_01"
+    outcome = fsm.handle_remote_reset_command(pending)
+    assert outcome == "REJECTED"
+    fcm.acknowledge_reset_command("rst_bad_01", outcome)
+    assert fsm.mode == RobotMode.EMERGENCY_FALL_LOCK
+    assert fcm.fetch_pending_reset_command() is None
+
+    # 2. Valid pair_pin_hash -> ACKNOWLEDGED, unlocks FSM & voice, deduplicates repeat
+    cmd_path.write_text(
+        json.dumps({
+            "request_id": "rst_good_01",
+            "command": "RESET_EMERGENCY_FALL_LOCK",
+            "pair_pin_hash": CompanionMemoryManager.hash_pin("739204"),
+            "status": "PENDING",
+        }),
+        encoding="utf-8",
+    )
+    pending2 = fcm.fetch_pending_reset_command()
+    assert pending2 is not None
+    outcome2 = fsm.handle_remote_reset_command(pending2)
+    assert outcome2 == "ACKNOWLEDGED"
+    fcm.acknowledge_reset_command("rst_good_01", outcome2)
+    assert fsm.mode == RobotMode.IDLE_STANDBY
+    assert voice.preempted is False
+    assert fsm.handle_remote_reset_command(pending2) == "IGNORED"
+    assert any(e["category"] == "EMERGENCY_CLEARED" for e in fcm.get_sent_events())
