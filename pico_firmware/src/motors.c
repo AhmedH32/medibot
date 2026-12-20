@@ -53,7 +53,9 @@ void motors_brake(void) {
     mode = M_BRAKE;
     cur[0] = cur[1] = tgt[0] = tgt[1] = 0;
     gpio_put(PIN_STBY, 1);
-    for (int m = 0; m < 2; m++) { gpio_put(IN1[m], 1); gpio_put(IN2[m], 1); write_pwm(m, 1.0f); }
+    // OSEPP TBMTD-01 (DIR+PWM): onboard inverter forces IN2 = !DIR, so PWM=1.0 would
+    // drive full speed. On TB6612FNG, PWM=0 with IN1!=IN2 engages true short-brake.
+    for (int m = 0; m < 2; m++) { gpio_put(IN1[m], 0); gpio_put(IN2[m], 0); write_pwm(m, 0.0f); }
 }
 
 void motors_run(void) {
